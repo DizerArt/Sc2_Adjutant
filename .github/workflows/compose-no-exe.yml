@@ -1,0 +1,39 @@
+name: Compose executable check
+
+on:
+  push:
+    branches: [compose]
+  pull_request:
+    branches: [compose]
+
+permissions:
+  contents: read
+
+jobs:
+  no-exe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          sparse-checkout: /.gitignore
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Check each incoming commit for Windows executables
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # A new branch has an all-zero previous SHA. Skip shared release history.
+          if [[ "$BASE" =~ ^0+$ ]]; then
+            BASE=origin/main
+          fi
+          # Count renames into .exe as additions. Allow commits that only delete EXEs.
+          commits=$(git log --full-history -m --no-renames --diff-filter=AMT \
+            --format=%h "$BASE..HEAD" -- ':(icase)*.exe')
+          if [[ -n "$commits" ]]; then
+            echo "::error::Remove EXE files from the following commits before merging."
+            echo "$commits"
+            exit 1
+          fi

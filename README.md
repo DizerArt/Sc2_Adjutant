@@ -1,13 +1,24 @@
 # SC2 Adjutant
 
-> **Compose branch:** an experimental Tauri/Rust migration is in progress.
-> Scope, paused shorts work and unified overlay requirements: [docs/compose/SCOPE.md](docs/compose/SCOPE.md).
-> Build instructions and data isolation: [docs/compose/DEVELOPMENT.md](docs/compose/DEVELOPMENT.md).
-> The Electron commands and release pipeline below remain available; feature parity is not yet certified.
-
 SC2 Adjutant is a Windows desktop assistant for StarCraft II players. It detects live ranked 1v1 matches, identifies the opponent, stores local match history, enriches profiles with SC2Pulse data when possible, and helps review opponents through replay synchronization.
 
-## Download and Install
+## Run SC2 Adjutant Compose on Windows x64
+
+The `compose` branch is an experimental Tauri 2 and Rust build with a React interface, a separate SQLite profile and configurable OBS overlays. It runs alongside the Electron edition. See the [migration scope](docs/compose/SCOPE.md) and [current limitations](docs/compose/STATUS.md).
+
+If you already have the local installer, run `SC2 Adjutant Compose_1.1.11_x64-setup.exe` and open **SC2 Adjutant Compose** from the Start menu. See the [installation guide](docs/compose/INSTALLATION.md) for WebView2 and profile details. Installers stay outside Git.
+
+To run from this branch's source, use Node.js **26.1.0**, Rust **1.99.1**, MSVC x64, the Windows SDK and WebView2. Start in the repository root.
+
+```powershell
+cd 02_application
+npm ci
+npm run dev:compose
+```
+
+To create a local installer, run `npm run build:compose` followed by `npm run stage:compose-installer` in `02_application`. The output is in `release/compose-installer/`. See the [development guide](docs/compose/DEVELOPMENT.md) for build and data isolation details.
+
+## Download and Install the Electron Edition
 
 The latest Windows installer is published on GitHub Releases:
 
@@ -41,7 +52,7 @@ SC2 Adjutant enriches opponent profiles with data from SC2Pulse and local replay
 
 `Total games` is an estimate from SC2Pulse ladder/profile aggregates, not the exact `Total Career Games` value shown inside the Blizzard client. For some accounts it can be significantly lower, sometimes by roughly half. Treat it as contextual scouting data rather than an authoritative career total.
 
-## Run from Source
+## Run the Electron Edition from Source
 
 Use this path if you want to clone the repository and run the app locally.
 

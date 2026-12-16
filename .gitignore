@@ -2,6 +2,7 @@
 node_modules/
 
 # Builds
+*.[eE][xX][eE]
 dist/
 build/
 dist-renderer/
