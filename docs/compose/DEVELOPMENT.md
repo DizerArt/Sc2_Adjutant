@@ -45,13 +45,13 @@ Vite обновляет интерфейс React и стили после сох
 
 ## Подготовка на Windows
 
-- Node.js 26.1.0 и npm. Для нового клона один раз выполните `npm ci` в `02_application`.
+- Node.js 26.15.1 и npm. Для нового клона один раз выполните `npm ci` в `02_application`.
 - Для озвучки в новом клоне выполните `npm run voice:download:all` из `02_application`.
   Приложение использует пять моделей для трёх языков локально. При повседневном запуске загрузок нет.
 - Rust 1.99.1 через rustup, Cargo, rustfmt и Clippy. Версию задаёт корневой `rust-toolchain.toml`.
 - Microsoft C++ Build Tools, MSVC x64, Windows SDK и WebView2.
 
-При наличии `.compose-tools/node-v26.1.0-win-x64` запуск через CMD выбирает эту
+При наличии `.compose-tools/node-v26.15.1-win-x64` запуск через CMD выбирает эту
 версию Node.js только для текущего процесса и его дочерних процессов.
 `scripts/compose.cjs` использует Cargo из профиля пользователя или локальных
 `.compose-tools`. Эти инструменты, кэши и результаты сборки остаются вне Git.
@@ -145,8 +145,8 @@ cargo run --manifest-path src-tauri/Cargo.toml --locked --no-default-features --
 длительности учитываются отдельно в `empty_match`.
 
 Сборка содержит Node.js для совместимости с существующим парсером и предметной логикой.
-Модели озвучки автоматически не загружаются. Команды `dev`, `build`, `pack:win`
-и `dist:win` по-прежнему относятся к Electron.
+Команда `npm run dev` запускает Compose. Команда `npm run build` собирает приложение без установщика.
+Для подписанного установщика используется [отдельный сценарий выпуска](RELEASES.md).
 
 ## Локальные иконки StarCraft II
 

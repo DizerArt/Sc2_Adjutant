@@ -1,7 +1,7 @@
 @echo off
 setlocal
 pushd "%~dp0" || exit /b 1
-set "localNode=%CD%\.compose-tools\node-v26.1.0-win-x64"
+set "localNode=%CD%\.compose-tools\node-v26.15.1-win-x64"
 if exist "%localNode%\node.exe" set "PATH=%localNode%;%PATH%"
 cd 02_application || goto failed
 

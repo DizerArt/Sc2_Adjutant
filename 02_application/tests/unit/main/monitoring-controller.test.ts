@@ -7,16 +7,13 @@ import type { Sc2ClientPort } from "../../../src/domain/ports/sc2-client-port.js
 import type { MatchRepository } from "../../../src/domain/repositories/match-repository.js";
 import type { OpponentRepository } from "../../../src/domain/repositories/opponent-repository.js";
 import type { EntityId } from "../../../src/domain/value-objects/entity-id.js";
-import { MonitoringController } from "../../../src/main/electron/monitoring-controller.js";
-import { broadcastVoiceEvent } from "../../../src/main/electron/voice-broadcaster.js";
+import { MonitoringController } from "../../../src/application/services/monitoring-controller.js";
 
-vi.mock("../../../src/main/electron/voice-broadcaster.js", () => ({
-  broadcastVoiceEvent: vi.fn()
-}));
+const broadcastVoiceEvent = vi.fn();
 
 describe("MonitoringController", () => {
   beforeEach(() => {
-    vi.mocked(broadcastVoiceEvent).mockClear();
+    broadcastVoiceEvent.mockClear();
   });
 
   it("starts and stops monitoring", () => {
@@ -92,6 +89,7 @@ describe("MonitoringController", () => {
       }))
     };
     const controller = new MonitoringController({
+      broadcastVoiceEvent,
       sc2Client: {
         async getCurrentGame() {
           return activeSession();
@@ -130,6 +128,7 @@ describe("MonitoringController", () => {
       }))
     };
     const controller = new MonitoringController({
+      broadcastVoiceEvent,
       sc2Client: {
         async getCurrentGame() {
           return activeSession();
@@ -200,6 +199,7 @@ describe("MonitoringController", () => {
         })
     };
     const controller = new MonitoringController({
+      broadcastVoiceEvent,
       sc2Client: {
         async getCurrentGame() {
           return sessions.shift() ?? activeSessionWithOpponentMmr();
@@ -248,6 +248,7 @@ describe("MonitoringController", () => {
       }))
     };
     const controller = new MonitoringController({
+      broadcastVoiceEvent,
       sc2Client: {
         async getCurrentGame() {
           return sessions.shift() ?? activeSessionAt("raw-jitter", "2026-05-03T05:03:00.000Z", "2026-05-03T05:02:59.000Z");
@@ -303,6 +304,7 @@ describe("MonitoringController", () => {
       }))
     };
     const controller = new MonitoringController({
+      broadcastVoiceEvent,
       sc2Client: {
         async getCurrentGame() {
           return sessions.shift() ?? activeSession();
@@ -353,6 +355,7 @@ function createControllerWithUserName(
     };
 
   return new MonitoringController({
+    broadcastVoiceEvent,
     sc2Client,
     userName,
     intervalMs: 60_000,

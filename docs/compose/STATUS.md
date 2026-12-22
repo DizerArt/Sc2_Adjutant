@@ -1,5 +1,11 @@
 # Compose — фактический статус
 
+## [SC2 Adjutant 2.0.1](https://github.com/DizerArt/Sc2_Adjutant/releases/tag/sc2adjutant-v2.0.1)
+
+- В обработчике реплеев обновлён Node.js до 26.15.1 с [исправлением CVE-2026-143945](https://nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability).
+- Сборка и тестирование используют Compose. Старые инструменты упаковки Electron и автоматический выпуск по тегам `v*` удалены. Импорт прежних данных сохранён.
+- Из версии 2.0.0 можно перейти через **Обновить**.
+
 ## [SC2 Adjutant 2.0.0](https://github.com/DizerArt/Sc2_Adjutant/releases/tag/sc2adjutant-v2.0.0)
 
 - Окно изменяет размер от 760 × 520 логических пикселей. Доступны разворачивание, полноэкранный и компактный режимы.

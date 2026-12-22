@@ -230,7 +230,7 @@ export function AppShell() {
   const saveVoiceSettings = useCallback(
     async (next: VoiceSettings) => {
       if (!window.sc2Assistant) {
-        throw new Error("Electron bridge is not available.");
+        throw new Error("Desktop bridge is not available.");
       }
       const response = await window.sc2Assistant.saveSettings({ voice: next });
       setDashboardState((current) => ({
@@ -254,7 +254,7 @@ export function AppShell() {
           replayWatcher: null,
           settings: null,
           loadState: "error",
-          errorMessage: "Electron bridge is not available.",
+          errorMessage: "Desktop bridge is not available.",
         });
         return;
       }
@@ -2405,7 +2405,7 @@ const LATEST_RELEASE_URL =
   "https://github.com/DizerArt/Sc2_Adjutant/releases/latest";
 
 function InfoView({ t, updates, language }: { readonly t: Translator; updates: UpdateState; language: AppLanguage }) {
-  const compose = !!globalThis.window?.sc2Assistant?.analysis;
+  const hasReplayAnalysis = !!globalThis.window?.sc2Assistant?.analysis;
   return (
     <section className="info-layout">
       <div className="panel info-panel info-panel-hero">
@@ -2418,7 +2418,7 @@ function InfoView({ t, updates, language }: { readonly t: Translator; updates: U
         <p className="info-paragraph">{t("info.aboutBody2")}</p>
       </div>
 
-      {compose && <section className="panel info-panel info-replays">
+      {hasReplayAnalysis && <section className="panel info-panel info-replays">
         <div className="panel-heading">
           <p className="eyebrow">{t("nav.analysis")}</p>
           <h3>{t("info.analysisTitle")}</h3>
@@ -2482,8 +2482,8 @@ function InfoView({ t, updates, language }: { readonly t: Translator; updates: U
         </div>
         <ul className="info-stack-list">
           <li>
-            <strong>{compose ? "Tauri + Rust" : "Electron"}</strong>
-            <span>{compose ? t("info.tauriDescription") : t("info.electronDescription")}</span>
+            <strong>Tauri + Rust</strong>
+            <span>{t("info.tauriDescription")}</span>
           </li>
           <li>
             <strong>React + TypeScript</strong>
@@ -2502,8 +2502,8 @@ function InfoView({ t, updates, language }: { readonly t: Translator; updates: U
             <span>{t("info.sc2ReaderDescription")}</span>
           </li>
           <li>
-            <strong>{compose ? "SQLite" : "Node.js file system"}</strong>
-            <span>{compose ? t("info.sqliteDescription") : t("info.fsDescription")}</span>
+            <strong>SQLite</strong>
+            <span>{t("info.sqliteDescription")}</span>
           </li>
         </ul>
       </div>

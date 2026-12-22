@@ -57,8 +57,8 @@
 выполните следующие команды.
 
 ```powershell
-if (Test-Path -LiteralPath '.\.compose-tools\node-v26.1.0-win-x64\node.exe') {
-    $env:Path = (Resolve-Path '.\.compose-tools\node-v26.1.0-win-x64').Path + ';' + $env:Path
+if (Test-Path -LiteralPath '.\.compose-tools\node-v26.15.1-win-x64\node.exe') {
+    $env:Path = (Resolve-Path '.\.compose-tools\node-v26.15.1-win-x64').Path + ';' + $env:Path
 }
 Set-Location -LiteralPath .\02_application
 npm.cmd run signing:check
@@ -78,6 +78,8 @@ npm.cmd run signing:check
    в `src-tauri/Cargo.lock` командой
    `cargo check --manifest-path src-tauri/Cargo.toml --offline` с доступным
    в PATH Cargo и предварительно загруженными зависимостями. Проверьте diff.
+   Укажите тот же номер в `02_application/package.json` и корневой записи `package-lock.json`.
+   Тест `release-metadata.test.ts` проверяет согласованность версий и комплекта Node.js.
    Для сравнения версий клиент использует номер Tauri.
 2. Проверьте права на распространение [моделей речи](../../02_application/resources/voice-models/README.md)
    и остальных ресурсов. Из `02_application` запустите проверки и локальную
@@ -107,11 +109,11 @@ npm.cmd run release:compose
 4. Проверьте [установку в отдельном профиле](INSTALLATION.md).
    Затем создайте черновик GitHub Release из проверенной ревизии с тегом
    **`sc2adjutant-vX.Y.Z`**. Дайте релизу то же имя и приложите все три файла,
-   сохраняя их имена. Например, для версии 2.0.0 используйте тег
-   **`sc2adjutant-v2.0.0`**. Клиент также распознаёт прежний формат тегов
+   сохраняя их имена. Например, для версии 2.0.1 используйте тег
+   **`sc2adjutant-v2.0.1`**. Клиент также распознаёт прежний формат тегов
    `compose-vX.Y.Z` и проверяет подпись в обоих случаях.
-   Публикация выполняется отдельно, после проверки. Теги `v*` используются
-   существующим процессом выпуска Electron.
+   Публикация выполняется отдельно, после проверки. Теги `v*` старых выпусков Electron
+   клиент пропускает. Сборка этих выпусков снята с поддержки.
 5. Опубликуйте стабильную версию без флага **Pre-release**. В предыдущем
    релизном клиенте Compose проверьте индикацию и установку с перезапуском.
    Убедитесь, что после запуска виден новый номер версии, а настройки,

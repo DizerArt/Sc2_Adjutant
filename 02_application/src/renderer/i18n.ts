@@ -109,16 +109,12 @@ const dictionary = {
     "info.supportAuthor": "Support the author",
     "info.linkComingSoon": "Link coming soon",
     "info.toolsTitle": "Tools and technologies",
-    "info.electronDescription":
-      "Desktop runtime that hosts the application window.",
     "info.reactDescription": "Renderer UI and type-safe application logic.",
     "info.viteDescription": "Bundler and development server for the renderer.",
     "info.sc2ApiDescription":
       "Local Blizzard endpoint used to detect the current match and opponent in real time.",
     "info.sc2ReaderDescription":
       "Parses local .SC2Replay files for post-match history.",
-    "info.fsDescription":
-      "Watches the StarCraft II replay folder and persists your local opponent database.",
     "info.quickStartTitle": "Getting started in four steps",
     "info.stepLaunchTitle": "Start in any order.",
     "info.stepLaunchBody":
@@ -519,8 +515,6 @@ const dictionary = {
     "info.supportAuthor": "Поддержать автора",
     "info.linkComingSoon": "Ссылка появится позже",
     "info.toolsTitle": "Инструменты и технологии",
-    "info.electronDescription":
-      "Среда для настольного приложения и окна интерфейса.",
     "info.reactDescription":
       "Интерфейс renderer и типобезопасная логика приложения.",
     "info.viteDescription": "Сборщик и dev-сервер для renderer.",
@@ -528,8 +522,6 @@ const dictionary = {
       "Локальная точка Blizzard для определения текущего матча и оппонента в реальном времени.",
     "info.sc2ReaderDescription":
       "Парсит локальные .SC2Replay файлы для истории матчей.",
-    "info.fsDescription":
-      "Следит за папкой реплеев StarCraft II и сохраняет локальную базу оппонентов.",
     "info.quickStartTitle": "Начало работы за четыре шага",
     "info.stepLaunchTitle": "Запускайте в любом порядке.",
     "info.stepLaunchBody":

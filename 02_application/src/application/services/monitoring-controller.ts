@@ -1,17 +1,17 @@
-import type { HandleDetectedGame } from "../../application/use-cases/handle-detected-game.js";
-import { Sc2GamePollingService } from "../../application/services/sc2-game-polling-service.js";
+import type { HandleDetectedGame } from "../use-cases/handle-detected-game.js";
+import { Sc2GamePollingService } from "./sc2-game-polling-service.js";
 import type { AppRegion } from "../../domain/entities/app-settings.js";
 import { findUserPlayer, type GameSession } from "../../domain/entities/game-session.js";
 import type { Opponent } from "../../domain/entities/opponent.js";
 import type { OpponentSearchQuery } from "../../domain/ports/opponent-data-source-port.js";
 import type { Sc2ClientPort } from "../../domain/ports/sc2-client-port.js";
 import type { MonitoringStatus } from "../../shared/ipc/contracts.js";
-import type { VoiceOpponentSpeechData } from "../../shared/ipc/voice-contracts.js";
-import { broadcastVoiceEvent } from "./voice-broadcaster.js";
+import type { VoiceOpponentSpeechData, VoiceSpeakEvent } from "../../shared/ipc/voice-contracts.js";
 
 export type MonitoringControllerOptions = {
   readonly sc2Client: Sc2ClientPort;
   readonly handleDetectedGame: HandleDetectedGame;
+  readonly broadcastVoiceEvent: (event: VoiceSpeakEvent) => void;
   readonly userName?: string;
   readonly region?: AppRegion;
   readonly intervalMs?: number;
@@ -45,7 +45,7 @@ export class MonitoringController {
   private announcedVoiceMatchKey: string | null = null;
   private voiceMatchEnded = false;
 
-  constructor(options: MonitoringControllerOptions) {
+  constructor(private readonly options: MonitoringControllerOptions) {
     this.userName = normalizeOptionalString(options.userName);
     this.region = options.region ?? "unknown";
     this.pollingService = new Sc2GamePollingService(options.sc2Client, {
@@ -208,7 +208,7 @@ export class MonitoringController {
         data: current.data
       };
       this.announcedVoiceMatchKey = current.matchKey;
-      broadcastVoiceEvent({
+      this.options.broadcastVoiceEvent({
         kind: "opponent",
         data: current.data
       });

@@ -2,11 +2,13 @@
 
 SC2 Adjutant is a Windows desktop assistant for StarCraft II players. It detects live ranked 1v1 matches, identifies the opponent, stores local match history, enriches profiles with SC2Pulse data when possible, and helps review opponents through replay synchronization.
 
-## Install SC2 Adjutant 2.0.0 on Windows x64
+## Install SC2 Adjutant 2.0.1 on Windows x64
 
-[Download the Windows installer](https://github.com/DizerArt/Sc2_Adjutant/releases/download/sc2adjutant-v2.0.0/SC2-Adjutant-Compose-2.0.0-x64-setup.exe) · [Release notes and SHA-256](https://github.com/DizerArt/Sc2_Adjutant/releases/tag/sc2adjutant-v2.0.0) · [Инструкция по установке](docs/compose/INSTALLATION.md)
+[Download the Windows installer](https://github.com/DizerArt/Sc2_Adjutant/releases/download/sc2adjutant-v2.0.1/SC2-Adjutant-Compose-2.0.1-x64-setup.exe) · [Release notes and SHA-256](https://github.com/DizerArt/Sc2_Adjutant/releases/tag/sc2adjutant-v2.0.1) · [Инструкция по установке](docs/compose/INSTALLATION.md)
 
-Run the EXE once, then launch **SC2 Adjutant Compose** from the Start menu. This edition uses Tauri 2, Rust and React. It keeps a separate SQLite profile and can coexist with the earlier Electron edition. If you use Electron or an older preview, install 2.0.0 manually. Use **Update** for future signed Compose releases.
+**Already on Compose 2.0.0?** Save your edits and click **Update**. Version 2.0.1 includes a security fix for the runtime that reads replay metadata. The update keeps the existing Compose profile.
+
+For a new installation or a move from Electron, run the EXE and launch **SC2 Adjutant Compose** from the Start menu. It keeps a separate SQLite profile. Windows users get the replay runtime with the installer.
 
 The same installer includes English, Russian and German voices. Replay analysis and local speech work without an API key. To use AI Coach, add your own provider key in **Settings → AI Coach → Connections**. Provider charges may apply.
 
@@ -42,7 +44,7 @@ Under **Settings → AI Coach → Connections**, save a key for OpenAI, Claude (
 
 Choose a player under **Analysis → AI Coach**. Open **Preview match data** to compare timings and inspect the match summary locally without a key. Select **Review with AI** for advice. Only a manual review or tag request sends a task-specific summary to the chosen service. OpenRouter forwards the summary to a model provider. The coach opens with both players' strategies, the payoff and an earlier decision to consider. It then dates the turning point and weighs a defensive plan against a higher-risk play. In 1v1, the preview shows early builds, a key opening trade and sustained gaps in supply, active force value and economy. For two-team games with refined positions, the summary includes estimated scouting windows and movement near fights. The coach proposes build-order changes for the selected player’s likely plan. In supported matches, it estimates each player’s MMR range and league using APM, economy, trades and available map evidence. Use **Compare with replay MMR** for a local cross-check when the replay contains ratings. The model receives neither raw coordinates nor recorded MMR. Switch models to compare token usage and estimated costs. Reopening a saved result is local. API charges may apply. Windows DPAPI encrypts each service key for the current Windows user. Compose ignores `OPENAI_API_KEY`. See the [replay guide](docs/compose/ANALYSIS.md) for storage details and limitations.
 
-To run from this branch's source, use Node.js **26.1.0**, Rust **1.99.1**, MSVC x64, the Windows SDK and WebView2. Start in the repository root.
+To run from this branch's source, use Node.js **26.15.1**, Rust **1.99.1**, MSVC x64, the Windows SDK and WebView2. Start in the repository root.
 
 ```powershell
 cd 02_application
@@ -50,57 +52,15 @@ npm ci
 npm run dev:compose
 ```
 
-Run `npm ci` once on a fresh checkout. The launcher also recognizes the local Node.js 26.1.0 toolchain under `.compose-tools`. See the [development guide](docs/compose/DEVELOPMENT.md) for tests and builds without packaging. The [installation guide](docs/compose/INSTALLATION.md) covers release installers, which stay outside Git.
+Run `npm ci` once on a fresh checkout. The launcher also recognizes the local Node.js 26.15.1 toolchain under `.compose-tools`. See the [development guide](docs/compose/DEVELOPMENT.md) for tests and builds without packaging. The [installation guide](docs/compose/INSTALLATION.md) covers release installers, which stay outside Git.
 
-## Earlier Electron edition
-
-The [Electron 1.1.11 release](https://github.com/DizerArt/Sc2_Adjutant/releases/tag/1.1.11%2BvoiceEN%2BsileroRU) retains its separate Windows installers for English voice, Russian voice and no voice. The sections below describe that edition.
-
-### Electron features
-
-- Live ranked 1v1 opponent detection.
-- Opponent profiles with race, nickname, BattleTag, MMR, league, total games, encounters, wins, losses, confidence, tags, and notes.
-- Barcode player resolution from Battle.net profile links and SC2Pulse when replay data provides enough identity.
-- Match history with map, time, duration, APM, favorites, filters, and replay file links.
-- Replay synchronization for importing past 1v1 games.
-- Match details with performance graphs and build order data.
-- Local database tools for storage access and statistics cleanup.
-- English and Russian interface support.
-- SC2-themed race cards and UI.
+The [earlier Electron edition](https://github.com/DizerArt/Sc2_Adjutant/releases/tag/1.1.11%2BvoiceEN%2BsileroRU) is archived. Both development and release builds in this branch use Compose.
 
 ## Data Accuracy
 
 SC2 Adjutant enriches opponent profiles with data from SC2Pulse and local replay analysis. MMR and league are selected for the observed race when that data is available.
 
 `Total games` is an estimate from SC2Pulse ladder/profile aggregates, not the exact `Total Career Games` value shown inside the Blizzard client. For some accounts it can be significantly lower, sometimes by roughly half. Treat it as contextual scouting data rather than an authoritative career total.
-
-## Run the Electron Edition from Source
-
-Use this path if you want to clone the repository and run the app locally.
-
-Requirements:
-
-- Windows 10 or Windows 11.
-- Node.js 20 or newer.
-- npm.
-- StarCraft II installed for live-game detection and replay parsing.
-
-Commands:
-
-```powershell
-git clone https://github.com/DizerArt/Sc2_Adjutant.git
-cd Sc2_Adjutant\02_application
-npm install
-npm run dev
-```
-
-Useful checks:
-
-```powershell
-npm test
-npm run typecheck
-npm run build
-```
 
 ## Local Data
 

@@ -1,21 +1,15 @@
 {
   "name": "sc2-assistant-application",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "private": true,
   "type": "module",
-  "description": "Desktop-first SC2 opponent analysis application foundation.",
-  "main": "dist-electron/main/electron/main.js",
+  "description": "SC2 Adjutant Compose for Windows",
   "scripts": {
-    "dev": "concurrently -k \"npm:dev:renderer\" \"npm:dev:electron\"",
+    "dev": "npm run dev:compose",
     "dev:renderer": "vite --host 127.0.0.1 --port 5173",
-    "dev:electron": "wait-on http://127.0.0.1:5173 && electron scripts/electron-dev.cjs",
     "dev:poc": "tsx src/main/console-poc.ts",
     "diagnostics": "tsx src/main/diagnostics.ts",
-    "build": "tsc --noEmit && npm run build:main && vite build",
-    "build:main": "tsc -p tsconfig.electron.json && node scripts/copy-electron-assets.cjs",
-    "pack:win": "npm run build && electron-builder --win --dir",
-    "dist:win": "npm run build && electron-builder --win",
-    "smoke:electron": "node scripts/electron-smoke.cjs",
+    "build": "npm run build:compose -- --no-bundle",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "voice:download": "node scripts/download-voice-models.cjs",
@@ -41,69 +35,13 @@
     "review:compose": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/review-compose.ps1",
     "test:review": "vitest run tests/unit/renderer/browser-review.test.ts tests/unit/renderer/settings-tabs.test.ts"
   },
-  "build": {
-    "appId": "com.dizerart.sc2companion",
-    "productName": "SC2 Adjutant",
-    "directories": {
-      "output": "release"
-    },
-    "files": [
-      "dist-electron/**/*",
-      "dist-renderer/**/*",
-      "package.json"
-    ],
-    "extraResources": [
-      {
-        "from": "resources/voice-models",
-        "to": "voice-models",
-        "filter": [
-          "**/*.onnx",
-          "**/*.onnx.json"
-        ]
-      },
-      {
-        "from": "resources/voice-wasm",
-        "to": "voice-wasm",
-        "filter": [
-          "**/*.wasm",
-          "**/*.mjs",
-          "**/*.data",
-          "**/*.js"
-        ]
-      }
-    ],
-    "extraMetadata": {
-      "main": "dist-electron/main/electron/main.js"
-    },
-    "win": {
-      "signAndEditExecutable": false,
-      "target": [
-        {
-          "target": "portable",
-          "arch": [
-            "x64"
-          ]
-        },
-        {
-          "target": "nsis",
-          "arch": [
-            "x64"
-          ]
-        }
-      ]
-    },
-    "nsis": {
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true
-    }
-  },
   "dependencies": {
     "@diffusionstudio/piper-wasm": "^1.0.0",
     "@replaysremastered/sc2readerjs": "^0.1.9",
     "@tauri-apps/api": "~2.13.0",
-    "csv-parse": "^6.2.1",
+    "csv-parse": "^7.0.3",
     "csv-stringify": "^6.7.0",
-    "fast-xml-parser": "^5.8.0",
+    "fast-xml-parser": "^5.12.1",
     "onnxruntime-web": "^1.26.0",
     "react": "^19.2.5",
     "react-dom": "^19.2.5"
@@ -114,14 +52,14 @@
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^5.2.0",
-    "concurrently": "^9.2.1",
-    "electron": "^41.5.0",
-    "electron-builder": "^26.8.1",
     "esbuild": "^0.28.2",
-    "tsx": "^4.19.4",
+    "tsx": "^4.23.16",
     "typescript": "^5.8.3",
-    "vite": "^7.3.2",
-    "vitest": "^3.1.2",
-    "wait-on": "^9.0.5"
+    "vite": "^7.3.8",
+    "vitest": "^4.1.12"
+  },
+  "allowScripts": {
+    "esbuild": false,
+    "protobufjs": false
   }
 }
