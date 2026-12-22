@@ -877,7 +877,17 @@
       visible.push(Number(canvas.dataset.visibleUnits));
       await switchTo("all");
     }
-    const checkMapFit = () => {
+    const fitChecks = [];
+    const checkMapFit = async () => {
+      // WebView can report the new CSS size before ResizeObserver has resized
+      // the canvas and projected the terrain. Compare the same layout frame.
+      const ratio = Math.min(devicePixelRatio, 3);
+      const sizes = () => [canvas.clientWidth, canvas.clientHeight,
+        Math.round(canvas.width / ratio), Math.round(canvas.height / ratio)];
+      const before = sizes();
+      await waitFor(() => Math.abs(canvas.width / ratio - canvas.clientWidth) <= 1 &&
+        Math.abs(canvas.height / ratio - canvas.clientHeight) <= 1, "Map resize pending during fog check");
+      fitChecks.push({ before, after: sizes() });
       const area = find(".map-surface").getBoundingClientRect();
       const image = find(".map-surface img")?.getBoundingClientRect();
       for (const selector of [".map-view-controls", ".map-tools"]) {
@@ -885,21 +895,23 @@
         if (rect.left < area.left || rect.top < area.top || rect.right > area.right || rect.bottom > area.bottom)
           throw Error("Clipped map controls: " + selector);
         if (image && rect.bottom > image.top + 1 && rect.right > image.left + 1 && rect.left < image.right - 1)
-          throw Error("Controls obscure the full map: " + selector);
+          throw Error("Controls obscure the full map: " + selector + " " +
+            JSON.stringify({ viewport: [innerWidth, innerHeight], before, after: sizes(),
+              tools: find(".map-surface").dataset.tools, area, image, rect }));
       }
     };
-    checkMapFit();
+    await checkMapFit();
     const fogSize = [innerWidth, innerHeight];
     await resize(760,520);
     await switchTo(0);
     checkLayout("fog-compact");
-    checkMapFit();
+    await checkMapFit();
     await resize(...fogSize);
     fog.click();
     await waitFor(() => find(".map-surface").dataset.fog === "off" && perspective() === undefined, "Fog did not switch off");
     fog.click();
     await waitFor(() => perspective() === "all" && canvas.dataset.visibleUnits === canvas.dataset.units, "Re-enabling fog did not restore shared vision");
-    checkMapFit();
+    await checkMapFit();
     fog.click();
     await waitFor(() => find(".map-surface").dataset.fog==="off" && canvas.dataset.visibleUnits === canvas.dataset.units, "Cannot restore both teams");
     if (slider.value !== fogTime) throw Error("Fog moved the playhead");
@@ -1249,7 +1261,7 @@
     await navigate("analysis", ".analysis-view:not([hidden])");
     if (slider.value !== at || !slider.isConnected) throw Error("Replay position lost while changing settings");
     if (overflow.size) throw Error("Horizontal overflow: " + [...overflow].join(", "));
-    return {checked:true,tracking,complete,hallucinations:copies.length,preview:{opening: input.comparison.opening_exchange?.battle, deficit: deficit?.from,times:input.comparison.at.length,refined:!!input.position_summary},fog:{visible},maxZones,marks:marks.length,major:major.length,sampleSecond,scoreboard,lossesAtSample,lateSecond,lossesLate,lossesEnd,portraits:Number(canvas.dataset.portraits),patch:data.patch,atHalf,terrain:find(".map-surface").dataset.terrain};
+    return {checked:true,tracking,complete,hallucinations:copies.length,preview:{opening: input.comparison.opening_exchange?.battle, deficit: deficit?.from,times:input.comparison.at.length,refined:!!input.position_summary},fog:{visible,fitChecks},maxZones,marks:marks.length,major:major.length,sampleSecond,scoreboard,lossesAtSample,lateSecond,lossesLate,lossesEnd,portraits:Number(canvas.dataset.portraits),patch:data.patch,atHalf,terrain:find(".map-surface").dataset.terrain};
   }
   try {
     const bridge = window.sc2Assistant;

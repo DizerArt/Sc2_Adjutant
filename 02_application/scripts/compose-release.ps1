@@ -147,14 +147,18 @@ try {
     # Rust embeds dependency paths in diagnostics. Keep the workstation path out
     # of the published executable, including local Cargo caches inside the repo.
     $previousFlags = $env:CARGO_ENCODED_RUSTFLAGS
+    $previousCl = $env:_CL_
     try {
         $repository = Split-Path -Parent $root
         $flags = if ($previousFlags) { $previousFlags } elseif ($env:RUSTFLAGS) { ($env:RUSTFLAGS -split '\s+') -join [char]31 } else { '' }
+        # Native C dependencies also use __FILE__ in their diagnostics.
+        $env:_CL_ = ($previousCl + ' /experimental:deterministic "/pathmap:' + $repository + '=."').Trim()
         $remap = "--remap-path-prefix=$repository=."
         $env:CARGO_ENCODED_RUSTFLAGS = if ($flags) { $flags + [char]31 + $remap } else { $remap }
         & $node 'scripts\compose.cjs' build --bundles nsis
         if ($LASTEXITCODE -ne 0) { throw 'Tauri build failed.' }
     } finally {
+        $env:_CL_ = $previousCl
         $env:CARGO_ENCODED_RUSTFLAGS = $previousFlags
     }
     $built = Join-Path $root "src-tauri\target\release\bundle\nsis\SC2 Adjutant Compose_$($version)_x64-setup.exe"
