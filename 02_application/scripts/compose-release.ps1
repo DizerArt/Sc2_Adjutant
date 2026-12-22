@@ -144,8 +144,19 @@ if (Test-Path -LiteralPath $release) { throw 'This local release already exists.
 Push-Location $root
 try {
     $started = [DateTime]::UtcNow
-    & $node 'scripts\compose.cjs' build --bundles nsis
-    if ($LASTEXITCODE -ne 0) { throw 'Tauri build failed.' }
+    # Rust embeds dependency paths in diagnostics. Keep the workstation path out
+    # of the published executable, including local Cargo caches inside the repo.
+    $previousFlags = $env:CARGO_ENCODED_RUSTFLAGS
+    try {
+        $repository = Split-Path -Parent $root
+        $flags = if ($previousFlags) { $previousFlags } elseif ($env:RUSTFLAGS) { ($env:RUSTFLAGS -split '\s+') -join [char]31 } else { '' }
+        $remap = "--remap-path-prefix=$repository=."
+        $env:CARGO_ENCODED_RUSTFLAGS = if ($flags) { $flags + [char]31 + $remap } else { $remap }
+        & $node 'scripts\compose.cjs' build --bundles nsis
+        if ($LASTEXITCODE -ne 0) { throw 'Tauri build failed.' }
+    } finally {
+        $env:CARGO_ENCODED_RUSTFLAGS = $previousFlags
+    }
     $built = Join-Path $root "src-tauri\target\release\bundle\nsis\SC2 Adjutant Compose_$($version)_x64-setup.exe"
     if (!(Test-Path -LiteralPath $built -PathType Leaf)) { throw 'Expected the Windows x64 NSIS installer.' }
     if ([IO.File]::GetLastWriteTimeUtc($built) -lt $started.AddSeconds(-2) -or [IO.File]::ReadAllText($configFile) -cne $configText) {

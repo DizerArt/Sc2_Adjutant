@@ -1168,14 +1168,23 @@
         throw Error("Per-fight resource losses are missing from the preview");
       if (find(".evidence-level dd").textContent !== String(seat.apm ?? "—")) throw Error("APM not shown for selected player");
     } else if (!input.performance?.unavailable) throw Error("Missing level status");
-    const arrivals = input.your_timing?.early_field_arrivals;
-    if (arrivals?.length && data.teams.length > 1) {
-      find(".evidence-opening summary").click();
-      find(".build-arrivals summary").click();
-      const links = document.querySelectorAll(".build-arrivals .coach-time");
-      if (links.length !== arrivals.length) throw Error("Some army arrivals are missing");
-      links[0].click();
-      await waitFor(() => find(".replay-clock b").textContent === arrivals[0][0], "Arrival time did not seek");
+    const arrivalLists = [input.your_timing, input.opponent_timing]
+      .map(side => side?.early_field_arrivals).filter(list => list?.length);
+    if (arrivalLists.length && data.teams.length > 1) {
+      const opening = find(".evidence-opening");
+      if (!opening) throw Error("Missing opening with army arrivals");
+      if (!opening.open) opening.querySelector("summary").click();
+      const sections = opening.querySelectorAll(".build-arrivals");
+      if (sections.length !== arrivalLists.length) throw Error("Missing player arrival list");
+      for (const [index, arrivals] of arrivalLists.entries()) {
+        const section = sections[index];
+        if (!section.open) section.querySelector("summary").click();
+        const links = [...section.querySelectorAll(".coach-time")];
+        if (links.length !== arrivals.length || links.some((link, i) => link.textContent !== arrivals[i][0]))
+          throw Error("Incorrect army arrival times in list " + (index + 1));
+        links[0].click();
+        await waitFor(() => find(".replay-clock b").textContent === arrivals[0][0], "Arrival time did not seek");
+      }
       checkLayout("coach-arrivals");
     }
     if (tracking?.frames && data.teams.length === 2 && !input.position_summary?.scouting)
