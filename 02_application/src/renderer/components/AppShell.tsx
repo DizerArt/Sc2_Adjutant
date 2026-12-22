@@ -1,5 +1,12 @@
+import type { ApplyTags, TagChange } from "../../shared/ipc/strategy-tags.js";
+import { UpdateButton, useComposeUpdates, type UpdateState } from "./ComposeUpdates.js";
+import { uiText } from "../messages.js";
+import { FeedbackButton, FeedbackDialog } from "./FeedbackButton.js";
+import { CoachFeedbackContext, type CoachReport } from "../analysis/coach-feedback.js";
+import type { FeedbackSection } from "../../shared/ipc/feedback.js";
 import {
   type FormEvent,
+  type ReactNode,
   useCallback,
   useEffect,
   useMemo,
@@ -15,23 +22,25 @@ import type {
 import type {
   AppSettings,
   OverlayPosition,
+  AppLanguage,
 } from "../../domain/entities/app-settings.js";
 import type { EnrichmentCandidateSnapshot } from "../../domain/entities/enrichment-candidate-snapshot.js";
 import {
   MAX_OPPONENT_NOTES,
   MAX_OPPONENT_NOTE_LENGTH,
-  MAX_OPPONENT_STRATEGY_TAG_LENGTH,
-  MAX_OPPONENT_STRATEGY_TAGS,
   OPPONENT_MARKERS,
+  profileNotes,
   type Opponent,
   type OpponentMarker,
 } from "../../domain/entities/opponent.js";
-import type { Race } from "../../domain/value-objects/race.js";
+import { normalizeRace, type Race } from "../../domain/value-objects/race.js";
 import type {
   MonitoringSessionPlayer,
   MonitoringStatus,
   ReplayWatcherStatus,
+  RevealReplayRequest,
   SyncReplaysResponse,
+  WindowMode,
 } from "../../shared/ipc/contracts.js";
 import adjutantAvatarUrl from "../assets/adjutant-avatar.png";
 import {
@@ -46,11 +55,18 @@ import {
 import { useVoiceNarrator } from "../voice/use-voice-narrator.js";
 import type { OpponentSpeechData } from "../voice/voice-narrator-service.js";
 import { VoiceSettingsPanel } from "./VoiceSettingsPanel.js";
-import { ObsOverlaySettings } from "./ObsOverlaySettings.js";
+import { AnalysisSettings } from "../analysis/AnalysisSettings.js";
+import { CoachSettings } from "../analysis/CoachSettings.js";
+import { AnalysisView } from "./AnalysisView.js";
+import { Library, type LibraryTarget } from "../library/Library.js";
+import { mapKey } from "../library/library-data.js";
+import { MatchBuildPicker } from "../library/MatchBuildPicker.js";
+import { LibraryIcon } from "../library/LibraryIcon.js";
+import { SettingsTabs } from "./SettingsTabs.js";
 import type { VoiceSettings } from "../../domain/entities/voice-settings.js";
 
 type LoadState = "idle" | "loading" | "ready" | "error";
-type ActiveView = "match" | "opponents" | "diagnostics" | "settings" | "voice" | "info";
+type ActiveView = "match" | "opponents" | "maps" | "analysis" | "notes" | "settings" | "info";
 type OpponentsTab = "known" | "history";
 type OpponentSortKey = "lastSeen" | "mmr" | "race" | "confidence";
 type MatchHistorySortKey = "lastSeen" | "race" | "result";
@@ -83,6 +99,7 @@ type SettingsDraft = {
   readonly defaultRace: Race;
   readonly replayDirectory: string;
   readonly pollingIntervalMs: string;
+  readonly autoSwitchToCurrentMatch: boolean;
   readonly externalSourcesEnabled: boolean;
   readonly externalSources: {
     readonly sc2Pulse: boolean;
@@ -127,12 +144,14 @@ type OpponentProfileDraft = {
   readonly aliases: string;
   readonly mmrAtLastMatch: string;
   readonly league: string;
-  readonly strategyTags: string;
   readonly confidenceScore: string;
 };
 
 export function AppShell() {
   const [activeView, setActiveView] = useState<ActiveView>("match");
+  const [libraryTarget, setLibraryTarget] = useState<LibraryTarget>();
+  const [analysis, setAnalysis] = useState<{ matchId?: string } | null>(null);
+  const [coachSettings, setCoachSettings] = useState(false);
   const [appVersion, setAppVersion] = useState<string | null>(null);
   const [compactMode, setCompactMode] = useState(false);
   const [dashboardState, setDashboardState] = useState<DashboardState>({
@@ -194,8 +213,17 @@ export function AppShell() {
     },
   );
   const runtimeSnapshotRef = useRef("");
+  const updates = useComposeUpdates(globalThis.window?.sc2Assistant?.updates);
+  const feedback = globalThis.window?.sc2Assistant?.feedback;
+  // Keep the draft and its original match independent of automatic navigation.
+  const [feedbackForm, setFeedbackForm] = useState<{ section: FeedbackSection; coach?: CoachReport }>();
+  const openCoachFeedback = useCallback((coach: CoachReport) => setFeedbackForm({ section: "analysis", coach }), []);
   const language = normalizeUiLanguage(settingsDraft.language);
   const t = useMemo(() => createTranslator(language), [language]);
+
+  useEffect(() => {
+    document.documentElement.lang = language;
+  }, [language]);
 
   const voiceController = useVoiceNarrator(dashboardState.settings);
 
@@ -467,6 +495,8 @@ export function AppShell() {
         : dashboardState.opponents[0],
     [dashboardState.opponents, selectedOpponentId],
   );
+  const livePlayer = liveOpponentPlayer(dashboardState.monitoring,
+    dashboardState.settings?.playerName ?? settingsDraft.playerName);
   const currentMatchOpponent = useMemo(
     () =>
       findCurrentMatchOpponent(
@@ -499,14 +529,27 @@ export function AppShell() {
     string | undefined
   >(undefined);
 
+  const liveSessionId = livePlayer
+    ? dashboardState.monitoring?.currentSession?.id || livePlayer.name
+    : undefined;
+  const liveOpponentId = currentMatchOpponent?.id;
   useEffect(() => {
-    if (currentMatchOpponent) {
-      setStickyMatchOpponentId(currentMatchOpponent.id);
-      setActiveView("match");
-      setInfoEditorOpen(false);
-      setNotesModalRace(null);
-    }
-  }, [currentMatchOpponent?.id]);
+    if (liveSessionId) setStickyMatchOpponentId(liveOpponentId);
+  }, [liveSessionId, liveOpponentId]);
+
+  // Consume each start even when navigation is off. A late profile lookup or
+  // enabling the preference during a match must not pull the user back.
+  const lastLiveSession = useRef<string | undefined>(undefined);
+  const autoSwitch = dashboardState.settings?.autoSwitchToCurrentMatch ?? true;
+  const settingsLoaded = dashboardState.settings !== null;
+  useEffect(() => {
+    if (!settingsLoaded || lastLiveSession.current === liveSessionId) return;
+    lastLiveSession.current = liveSessionId;
+    if (!liveSessionId || !autoSwitch) return;
+    setActiveView("match");
+    setInfoEditorOpen(false);
+    setNotesModalRace(null);
+  }, [liveSessionId, autoSwitch, settingsLoaded]);
 
   const stickyMatchOpponent = useMemo(() => {
     if (currentMatchOpponent) {
@@ -532,7 +575,7 @@ export function AppShell() {
   ]);
 
   const activeOpponent =
-    activeView === "match" ? stickyMatchOpponent : primaryOpponent;
+    activeView === "match" ? (livePlayer ? currentMatchOpponent : stickyMatchOpponent) : primaryOpponent;
 
   useEffect(() => {
     setProfileDraft(opponentProfileDraftFromOpponent(activeOpponent));
@@ -588,8 +631,9 @@ export function AppShell() {
     await selectOpponent(opponentId);
   }
 
-  async function revealReplay(replayPath: string) {
-    await window.sc2Assistant?.revealReplay({ replayPath });
+  async function revealReplay(request: RevealReplayRequest) {
+    if (!window.sc2Assistant) throw new Error("replay_shell");
+    await window.sc2Assistant.revealReplay(request);
   }
 
   async function toggleMatchFavorite(matchId: string) {
@@ -689,8 +733,8 @@ export function AppShell() {
     event.preventDefault();
 
     const noteRace = notesModalRace ?? undefined;
-    const currentNotes = activeOpponent && noteRace
-      ? notesForOpponentRace(activeOpponent, noteRace)
+    const currentNotes = activeOpponent && noteRace && noteRace !== "Unknown"
+      ? profileNotes(activeOpponent, noteRace).scoped
       : activeOpponent?.notes ?? [];
 
     if (
@@ -727,10 +771,13 @@ export function AppShell() {
     setNoteState("loading");
 
     try {
+      const { visible, scoped } = profileNotes(activeOpponent, notesModalRace ?? "Unknown");
+      const fromRace = noteIndex < scoped.length;
       const response = await window.sc2Assistant.removeOpponentNote({
         opponentId: activeOpponent.id,
-        noteIndex,
-        race: notesModalRace ?? undefined,
+        noteIndex: fromRace ? noteIndex : noteIndex - scoped.length,
+        expectedNote: visible[noteIndex],
+        race: fromRace ? notesModalRace ?? undefined : undefined,
       });
 
       setDashboardState((current) => ({
@@ -764,11 +811,6 @@ export function AppShell() {
         aliases: splitDraftList(profileDraft.aliases),
         mmrAtLastMatch: parseDraftNumber(profileDraft.mmrAtLastMatch),
         league: profileDraft.league,
-        strategyTags: splitDraftList(
-          profileDraft.strategyTags,
-          MAX_OPPONENT_STRATEGY_TAGS,
-          MAX_OPPONENT_STRATEGY_TAG_LENGTH,
-        ),
         confidenceScore: parseDraftConfidence(profileDraft.confidenceScore),
       });
 
@@ -819,64 +861,21 @@ export function AppShell() {
     }));
   }
 
-  async function addOpponentStrategyTag(
-    race: Race,
-    currentTags: readonly string[],
-    tag: string,
-  ) {
-    if (!window.sc2Assistant || !activeOpponent) {
-      return;
-    }
-
-    const normalizedTag = tag
-      .trim()
-      .slice(0, MAX_OPPONENT_STRATEGY_TAG_LENGTH);
-    if (!normalizedTag || currentTags.length >= MAX_OPPONENT_STRATEGY_TAGS) {
-      return;
-    }
-
-    const response = await window.sc2Assistant.updateOpponentProfile({
-      opponentId: activeOpponent.id,
-      race,
-      strategyTags: [...currentTags, normalizedTag].slice(
-        0,
-        MAX_OPPONENT_STRATEGY_TAGS,
-      ),
-    });
-
-    setDashboardState((current) => ({
+  async function editOpponentTags(race: Race, expected: readonly string[], change: TagChange) {
+    const bridge = window.sc2Assistant;
+    if (!bridge || !activeOpponent) throw new Error("tags_changed");
+    const opponentId = activeOpponent.id;
+    const response = bridge.strategy
+      ? await bridge.strategy.edit({ opponentId, race, expected, ...change })
+      : await bridge.updateOpponentProfile({
+        opponentId, race, strategyTags: "remove" in change
+          ? expected.filter((_, index) => index !== change.remove)
+          : "text" in change ? [...expected, change.text] : expected,
+      });
+    setDashboardState(current => ({
       ...current,
-      opponents: current.opponents.map((opponent) =>
-        opponent.id === response.opponent.id ? response.opponent : opponent,
-      ),
-      loadState: "ready",
-    }));
-  }
-
-  async function removeOpponentStrategyTag(
-    race: Race,
-    currentTags: readonly string[],
-    tagIndex: number,
-  ) {
-    if (!window.sc2Assistant || !activeOpponent) {
-      return;
-    }
-
-    if (tagIndex < 0 || tagIndex >= currentTags.length) {
-      return;
-    }
-
-    const response = await window.sc2Assistant.updateOpponentProfile({
-      opponentId: activeOpponent.id,
-      race,
-      strategyTags: currentTags.filter((_, index) => index !== tagIndex),
-    });
-
-    setDashboardState((current) => ({
-      ...current,
-      opponents: current.opponents.map((opponent) =>
-        opponent.id === response.opponent.id ? response.opponent : opponent,
-      ),
+      opponents: current.opponents.map(opponent =>
+        opponent.id === response.opponent.id ? response.opponent : opponent),
       loadState: "ready",
     }));
   }
@@ -918,6 +917,7 @@ export function AppShell() {
     setClearStatsState("loading");
     try {
       await window.sc2Assistant.clearStats();
+      setAnalysis(null);
       await loadDashboard();
       setClearStatsState("ready");
     } catch {
@@ -935,24 +935,16 @@ export function AppShell() {
     setSettingsState("loading");
 
     try {
-      const response = await window.sc2Assistant.saveSettings({
-        playerName: settingsDraft.playerName,
-        language: settingsDraft.language,
-        region: settingsDraft.region,
-        defaultRace: settingsDraft.defaultRace,
-        replayDirectory: settingsDraft.replayDirectory,
-        pollingIntervalMs: Number.parseInt(settingsDraft.pollingIntervalMs, 10),
-        externalSourcesEnabled: settingsDraft.externalSourcesEnabled,
-        externalSources: settingsDraft.externalSources,
-        overlayEnabled: settingsDraft.overlayEnabled,
-        overlayPosition: settingsDraft.overlayPosition,
-        overlayPlacementMode: settingsDraft.overlayPlacementMode,
-      });
+      const uiChanges = dashboardState.settings && profileUiChanges(settingsDraft, dashboardState.settings);
+      const response = await window.sc2Assistant.saveSettings(uiChanges ??
+        { ...settingsDraft, pollingIntervalMs: Number.parseInt(settingsDraft.pollingIntervalMs, 10) });
 
-      if (settingsDraft.overlayEnabled) {
-        void window.sc2Assistant.showOverlay();
-      } else {
-        void window.sc2Assistant.hideOverlay();
+      if (!uiChanges) {
+        if (settingsDraft.overlayEnabled) {
+          void window.sc2Assistant.showOverlay();
+        } else {
+          void window.sc2Assistant.hideOverlay();
+        }
       }
 
       setDashboardState((current) => ({
@@ -1016,39 +1008,38 @@ export function AppShell() {
   const workspaceVisible =
     !infoEditorOpen && (activeView === "match" || activeView === "opponents");
 
-  const enterCompactMode = useCallback(() => {
-    // Measure the information block, then ask the main process to shrink the
-    // window to those exact bounds — the block stays put, the chrome vanishes.
-    const block = document.querySelector(".workspace");
-    if (!block) {
-      return;
+  const resizing = useRef(false);
+  const toggleCompact = useCallback(async () => {
+    const bridge = window.sc2Assistant;
+    const rect = document.querySelector(".workspace")?.getBoundingClientRect();
+    if (!bridge || resizing.current || (!compactMode && !rect)) return;
+    resizing.current = true;
+    try {
+      await bridge.setCompactWindow(compactMode || !rect ? { compact: false } : {
+        compact: true, offsetX: rect.left, offsetY: rect.top, width: rect.width, height: rect.height,
+      });
+      setCompactMode(!compactMode);
+    } catch (error) {
+      console.error("Could not switch window size", error);
+    } finally {
+      resizing.current = false;
     }
-    const rect = block.getBoundingClientRect();
-    setCompactMode(true);
-    void window.sc2Assistant?.setCompactWindow({
-      compact: true,
-      offsetX: rect.left,
-      offsetY: rect.top,
-      width: rect.width,
-      height: rect.height,
-    });
-  }, []);
-
-  const exitCompactMode = useCallback(() => {
-    setCompactMode(false);
-    void window.sc2Assistant?.setCompactWindow({ compact: false });
-  }, []);
+  }, [compactMode]);
 
   return (
     <div className={`app-frame${compactMode ? " app-frame-compact" : ""}`}>
       <WindowTitleBar
         compactDisabled={!workspaceVisible}
         compactMode={compactMode}
-        onToggleCompact={compactMode ? exitCompactMode : enterCompactMode}
+        onToggleCompact={toggleCompact}
         t={t}
-      />
-      <main className="app-shell">
-        <aside className="sidebar" aria-label="Primary navigation">
+      >
+        {feedback && <FeedbackButton language={language} onOpen={() => setFeedbackForm({ section: activeView })} />}
+      </WindowTitleBar>
+      {feedback && feedbackForm && <FeedbackDialog {...feedbackForm} bridge={feedback} language={language}
+        version={appVersion} t={t} close={() => setFeedbackForm(undefined)} />}
+      <main className="app-shell" data-section={activeView}>
+        <aside className="sidebar">
           <div className="brand-block">
             <span className="brand-kicker">SC2</span>
             <h1>Adjutant</h1>
@@ -1066,24 +1057,32 @@ export function AppShell() {
             </span>
           </div>
 
-          <nav className="nav-list">
+          <nav className="nav-list" aria-label={t("nav.label")}>
             {[
               ["match", t("nav.currentMatch")],
               ["opponents", t("nav.opponents")],
-              ["diagnostics", t("nav.diagnostics")],
+              ["maps", t("nav.maps")],
+              ["analysis", t("nav.analysis")],
+              ["notes", t("nav.notes")],
               ["settings", t("nav.settings")],
-              ["voice", t("nav.voice")],
               ["info", t("nav.info")],
             ].map(([view, label]) => (
               <button
                 className={`nav-item ${activeView === view ? "active" : ""}`}
                 key={view}
+                data-view={view}
+                data-update={view === "info" && updates.available ? "available" : undefined}
+                title={view === "info" && updates.available ? uiText(language, "updateAvailable") + " · " + updates.available.version : undefined}
+                aria-current={activeView === view ? "page" : undefined}
                 onClick={() => {
+                  if (view === "analysis") setAnalysis({});
+                  if (view === "settings") setCoachSettings(false);
                   setActiveView(view as ActiveView);
                   setInfoEditorOpen(false);
                 }}
                 type="button"
               >
+                {view === "notes" && <LibraryIcon name="notes" />}
                 {label}
               </button>
             ))}
@@ -1094,26 +1093,26 @@ export function AppShell() {
               {t("info.version")}{" "}
               <strong>{appVersion ?? t("profile.unknown")}</strong>
             </span>
-            <a
+            {updates.supported ? <UpdateButton state={updates} locale={language} /> : <a
               className="sidebar-update-link"
               href={LATEST_RELEASE_URL}
               rel="noreferrer"
               target="_blank"
             >
               {t("info.update")}
-            </a>
+            </a>}
           </div>
 
           {dashboardState.monitoring?.lastError ? (
             <div className="sidebar-monitoring-error" role="status">
-              <span className="sidebar-monitoring-error-label">Monitoring</span>
+              <span className="sidebar-monitoring-error-label">{t("game.monitoring")}</span>
               <span className="sidebar-monitoring-error-message">
                 {dashboardState.monitoring.lastError}
               </span>
             </div>
           ) : null}
 
-          <div className="sidebar-author" aria-label="Application author">
+          <div className="sidebar-author" aria-label={t("game.author")}>
             <span className="sidebar-author-label">{t("app.createdBy")}</span>
             <span className="sidebar-author-name">ReTorieS</span>
           </div>
@@ -1147,32 +1146,60 @@ export function AppShell() {
           </header>
 
           {activeView === "settings" ? (
-            <SettingsView
-              clearStatsState={clearStatsState}
-              onOpenLocalStorage={openLocalStorage}
-              onChange={setSettingsDraft}
-              onClearStats={clearAllStats}
-              onReplaySyncChange={setReplaySyncDraft}
-              onReplaySyncRun={syncReplayArchive}
-              onSubmit={submitSettings}
-              replaySyncDraft={replaySyncDraft}
-              replaySyncElapsedSeconds={replaySyncElapsedSeconds}
-              replaySyncResult={replaySyncResult}
-              replaySyncState={replaySyncState}
-              settingsDraft={settingsDraft}
-              settingsState={settingsState}
-              storageOpenState={storageOpenState}
+            <SettingsTabs
               t={t}
+              initialTab={coachSettings ? "coach" : "playerProfile"}
+              analysis={window.sc2Assistant?.analysis && (
+                <AnalysisSettings language={language}
+                  enabled={dashboardState.settings?.autoRefinePositions !== false}
+                  onSaved={settings => setDashboardState(prev => ({ ...prev, settings }))} />
+              )}
+              coach={<CoachSettings language={language} />}
+              playerProfile={
+                <PlayerProfileSettings
+                  clearStatsState={clearStatsState}
+                  onOpenLocalStorage={openLocalStorage}
+                  onChange={(draft) => {
+                    setSettingsDraft(draft);
+                    if (settingsState !== "loading") setSettingsState("idle");
+                  }}
+                  onClearStats={clearAllStats}
+                  onReplaySyncChange={setReplaySyncDraft}
+                  onReplaySyncRun={syncReplayArchive}
+                  onSubmit={submitSettings}
+                  replaySyncDraft={replaySyncDraft}
+                  replaySyncElapsedSeconds={replaySyncElapsedSeconds}
+                  replaySyncResult={replaySyncResult}
+                  replaySyncState={replaySyncState}
+                  settingsDraft={settingsDraft}
+                  settingsState={settingsState}
+                  storageOpenState={storageOpenState}
+                  t={t}
+                />
+              }
+              diagnostics={
+                <DiagnosticsView
+                  dashboardState={dashboardState}
+                  onRebuildStats={rebuildStats}
+                  onToggleMonitoring={toggleMonitoring}
+                  onToggleReplayWatcher={toggleReplayWatcher}
+                  rebuildStatsState={rebuildStatsState}
+                  rebuildStatsSummary={rebuildStatsSummary}
+                  t={t}
+                />
+              }
+              voice={
+                <VoiceSettingsPanel
+                  settings={dashboardState.settings}
+                  onSave={saveVoiceSettings}
+                  uiLanguage={language}
+                  narrator={voiceController.narrator}
+                  runtimeStatus={voiceController.status}
+                  t={t}
+                />
+              }
             />
-          ) : activeView === "voice" ? (
-            <VoiceSettingsPanel
-              settings={dashboardState.settings}
-              onSave={saveVoiceSettings}
-              narrator={voiceController.narrator}
-              runtimeStatus={voiceController.status}
-              t={t}
-            />
-          ) : infoEditorOpen ? (
+          ) : activeView === "analysis" || activeView === "maps" || activeView === "notes" ? null : infoEditorOpen ? (
             <OpponentInfoEditor
               candidates={dashboardState.candidates}
               noteDraft={noteDraft}
@@ -1188,18 +1215,8 @@ export function AppShell() {
               profileState={profileState}
               t={t}
             />
-          ) : activeView === "diagnostics" ? (
-            <DiagnosticsView
-              dashboardState={dashboardState}
-              onRebuildStats={rebuildStats}
-              onToggleMonitoring={toggleMonitoring}
-              onToggleReplayWatcher={toggleReplayWatcher}
-              rebuildStatsState={rebuildStatsState}
-              rebuildStatsSummary={rebuildStatsSummary}
-              t={t}
-            />
           ) : activeView === "info" ? (
-            <InfoView t={t} />
+            <InfoView t={t} updates={updates} language={language} />
           ) : (
             <OpponentWorkspace
               activeView={activeView}
@@ -1218,13 +1235,25 @@ export function AppShell() {
               onOpponentSelect={selectOpponent}
               onOpponentMarkerToggle={toggleOpponentMarker}
               onOpponentVoicePreview={(data) =>
-                void voiceController.narrator?.previewOpponentCard(data)
+                void voiceController.narrator.previewOpponentCard(data)
               }
               onOpponentsTabChange={setOpponentsTab}
               onProfileHistoryMatchSelect={openProfileHistoryMatch}
+              onAnalyzeReplay={matchId => {
+                setAnalysis({ matchId });
+                setActiveView("analysis");
+                setInfoEditorOpen(false);
+              }}
               onRevealReplay={revealReplay}
-              onStrategyTagAdd={addOpponentStrategyTag}
-              onStrategyTagRemove={removeOpponentStrategyTag}
+              locale={language}
+              onLibrary={target => {
+                setLibraryTarget(target);
+                setActiveView(target.kind === "map" ? "maps" : "notes");
+              }}
+              onStrategyTagAdd={(race, tags, text) => editOpponentTags(race, tags, { text })}
+              onStrategyTagRemove={(race, tags, remove) => editOpponentTags(race, tags, { remove })}
+              onApplyTags={(race, tags, suggestions) => editOpponentTags(race, tags, { suggestions })}
+              livePlayer={activeView === "match" ? livePlayer : undefined}
               primaryOpponent={activeOpponent}
               selectedMatch={selectedMatch}
               selectedMatchId={selectedMatchId ?? undefined}
@@ -1232,11 +1261,48 @@ export function AppShell() {
               t={t}
             />
           )}
+          <Library
+            target={libraryTarget}
+            onTargetHandled={() => setLibraryTarget(undefined)}
+            view={activeView === "maps" || activeView === "notes" ? activeView : undefined}
+            locale={language}
+            race={dashboardState.settings?.defaultRace}
+            players={dashboardState.opponents}
+            matches={dashboardState.matches}
+            onView={setActiveView}
+            onMatch={item => {
+              setMatchFilters({ query: "", race: "All", favorite: "All", sortBy: "lastSeen" });
+              void openProfileHistoryMatch(item);
+            }}
+            onPlayer={id => {
+              setOpponentFilters({ query: "", race: "All", markers: [], sortBy: "lastSeen" });
+              setActiveView("opponents");
+              void openOpponentFromMatch(id);
+            }}
+            onPlayerChanged={player => setDashboardState(state => ({
+              ...state,
+              opponents: state.opponents.map(p => p.id === player.id ? player : p),
+              matches: state.matches.map(item => item.match.opponentId === player.id ? { ...item, opponent: player } : item),
+            }))}
+          />
+          {analysis && <CoachFeedbackContext.Provider value={feedback ? openCoachFeedback : undefined}>
+            <AnalysisView
+              t={t}
+              language={language}
+              active={activeView === "analysis"}
+              request={analysis}
+              matches={dashboardState.matches}
+              playerName={dashboardState.settings?.playerName ?? settingsDraft.playerName}
+              onSettings={() => {
+                setCoachSettings(true);
+                setActiveView("settings");
+              }}
+            />
+          </CoachFeedbackContext.Provider>}
           {notesModalRace && activeOpponent ? (
             <RaceNotesDialog
               noteDraft={noteDraft}
               noteState={noteState}
-              notes={notesForOpponentRace(activeOpponent, notesModalRace)}
               onClose={closeRaceNotes}
               onNoteChange={setNoteDraft}
               onNoteDelete={deleteOpponentNote}
@@ -1255,7 +1321,7 @@ export function AppShell() {
         <button
           aria-label={t("app.window.expand")}
           className="compact-exit-tab"
-          onClick={exitCompactMode}
+          onClick={toggleCompact}
           title={t("app.window.expand")}
           type="button"
         >
@@ -1275,14 +1341,9 @@ export function AppShell() {
   );
 }
 
-function notesForOpponentRace(opponent: Opponent, race: Race): readonly string[] {
-  return opponent.raceProfiles?.[race]?.notes ?? (race === opponent.race ? opponent.notes : []);
-}
-
 type RaceNotesDialogProps = {
   readonly noteDraft: string;
   readonly noteState: LoadState;
-  readonly notes: readonly string[];
   readonly opponent: Opponent;
   readonly race: Race;
   readonly onClose: () => void;
@@ -1293,7 +1354,9 @@ type RaceNotesDialogProps = {
 };
 
 function RaceNotesDialog(props: RaceNotesDialogProps) {
-  const notesLimitReached = props.notes.length >= MAX_OPPONENT_NOTES;
+  const { visible, scoped, general } = profileNotes(props.opponent, props.race);
+  const count = props.race === "Unknown" ? general.length : scoped.length;
+  const notesLimitReached = count >= MAX_OPPONENT_NOTES;
 
   return (
     <div
@@ -1315,7 +1378,7 @@ function RaceNotesDialog(props: RaceNotesDialogProps) {
           <div>
             <p className="eyebrow">{props.t("profile.raceNotes")}</p>
             <h3>{formatOpponentDisplayName(props.opponent)}</h3>
-            <span>{props.race}</span>
+            <span>{props.t(`game.${props.race}`)}</span>
           </div>
           <button className="ghost-button" onClick={props.onClose} type="button">
             {props.t("profile.closeNotes")}
@@ -1352,7 +1415,7 @@ function RaceNotesDialog(props: RaceNotesDialogProps) {
             </button>
           </div>
           <small className="field-limit">
-            {props.notes.length}/{MAX_OPPONENT_NOTES} {props.t("editor.notes").toLowerCase()},{" "}
+            {count}/{MAX_OPPONENT_NOTES} {props.t("editor.notes").toLowerCase()},{" "}
             {props.noteDraft.length}/{MAX_OPPONENT_NOTE_LENGTH} {props.t("editor.charsEach")}
           </small>
           {props.noteState === "error" ? (
@@ -1361,12 +1424,17 @@ function RaceNotesDialog(props: RaceNotesDialogProps) {
         </form>
 
         <div className="notes-list race-notes-list">
-          {props.notes.length === 0 ? (
+          {visible.length === 0 ? (
             <p>{props.t("profile.noRaceNotes")}</p>
           ) : (
-            props.notes.map((note, index) => (
+            visible.map((note, index) => (
               <div className="note-item" key={`${props.opponent.id}-${props.race}-note-${index}`}>
-                <p title={note}>{note}</p>
+                <p title={note}>
+                  {index >= scoped.length && props.race !== "Unknown" ? (
+                    <small className="general-marker">{props.t("profile.generalNote")} · </small>
+                  ) : null}
+                  {note}
+                </p>
                 <button
                   aria-label={`${props.t("editor.deleteNote")} ${index + 1}`}
                   className="icon-button delete-note-button"
@@ -1385,18 +1453,63 @@ function RaceNotesDialog(props: RaceNotesDialogProps) {
   );
 }
 function WindowTitleBar({
+  children,
   compactDisabled,
   compactMode,
   onToggleCompact,
   t,
 }: {
+  readonly children?: ReactNode;
   readonly compactDisabled: boolean;
   readonly compactMode: boolean;
   readonly onToggleCompact: () => void;
   readonly t: Translator;
 }) {
+  const [mode, setMode] = useState<WindowMode>({ maximized: false, fullscreen: false });
+  const bridge = globalThis.window?.sc2Assistant;
+  const toggleFullscreen = useCallback(() => {
+    void bridge?.toggleFullscreenWindow?.().then(setMode).catch(console.error);
+  }, [bridge]);
+  function toggleMaximize() {
+    void bridge?.toggleMaximizeWindow?.().then(setMode).catch(console.error);
+  }
+  useEffect(() => {
+    if (!bridge?.getWindowState || compactMode) return;
+    // Keep the title bar in sync with Win + Arrow, snapping and monitor changes.
+    let pending = 0;
+    let active = true;
+    const sync = () => {
+      void bridge.getWindowState?.().then((next) => {
+        if (active) setMode(next);
+      }).catch(console.error);
+    };
+    const onResize = () => {
+      window.clearTimeout(pending);
+      pending = window.setTimeout(sync, 100);
+    };
+    sync();
+    window.addEventListener("resize", onResize);
+    return () => {
+      active = false;
+      window.clearTimeout(pending);
+      window.removeEventListener("resize", onResize);
+    };
+  }, [bridge, compactMode]);
+  useEffect(() => {
+    if (!bridge?.toggleFullscreenWindow || compactMode) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.key === "F11" || (event.key === "Escape" && mode.fullscreen &&
+        !document.querySelector('[role="dialog"], [aria-modal="true"]'))) {
+        event.preventDefault();
+        if (!event.repeat) toggleFullscreen();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [bridge, compactMode, mode.fullscreen, toggleFullscreen]);
   function minimize(): void {
-    void window.sc2Assistant?.minimizeWindow();
+    void bridge?.minimizeWindow();
   }
   function close(): void {
     void window.sc2Assistant?.closeWindow();
@@ -1404,11 +1517,12 @@ function WindowTitleBar({
 
   return (
     <div className="window-titlebar" role="banner">
-      <div className="window-titlebar-drag">
+      <div className="window-titlebar-drag" onDoubleClick={mode.fullscreen ? toggleFullscreen : toggleMaximize}>
         <span className="window-titlebar-mark" aria-hidden="true" />
         <span className="window-titlebar-title">SC2 Adjutant</span>
       </div>
-      <div className="window-titlebar-controls" aria-label="Window controls">
+      {children}
+      <div className="window-titlebar-controls" aria-label={t("app.window.controls")}>
         <button
           aria-label={t("app.window.compact")}
           aria-pressed={compactMode}
@@ -1429,6 +1543,23 @@ function WindowTitleBar({
             />
           </svg>
         </button>
+        {bridge?.toggleFullscreenWindow ? (
+          <button
+            className="window-titlebar-button window-fullscreen"
+            type="button"
+            aria-label={t(mode.fullscreen ? "app.window.exitFullscreen" : "app.window.fullscreen")}
+            aria-pressed={mode.fullscreen}
+            title={t(mode.fullscreen ? "app.window.exitFullscreen" : "app.window.fullscreen")}
+            onClick={toggleFullscreen}
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d={mode.fullscreen
+                ? "M1 5h4V1m6 0v4h4m0 6h-4v4M5 15v-4H1"
+                : "M6 1H1v5m9-5h5v5m0 4v5h-5m-4 0H1v-5"}
+                fill="none" stroke="currentColor" strokeWidth="1.5" />
+            </svg>
+          </button>
+        ) : null}
         <button
           aria-label={t("app.window.minimize")}
           className="window-titlebar-button"
@@ -1439,6 +1570,22 @@ function WindowTitleBar({
             <rect x="2" y="5.5" width="8" height="1" />
           </svg>
         </button>
+        {bridge?.toggleMaximizeWindow && !mode.fullscreen ? (
+          <button
+            className="window-titlebar-button window-maximize"
+            type="button"
+            aria-label={t(mode.maximized ? "app.window.restore" : "app.window.maximize")}
+            title={t(mode.maximized ? "app.window.restore" : "app.window.maximize")}
+            onClick={toggleMaximize}
+          >
+            <svg viewBox="0 0 14 14" aria-hidden="true">
+              <path d={mode.maximized
+                ? "M1 4h9v9H1z M4 4V1h9v9h-3"
+                : "M1.5 1.5h11v11h-11z"}
+                fill="none" stroke="currentColor" strokeWidth="1.3" />
+            </svg>
+          </button>
+        ) : null}
         <button
           aria-label={t("app.window.close")}
           className="window-titlebar-button window-titlebar-button-close"
@@ -1483,7 +1630,11 @@ type OpponentWorkspaceProps = {
   readonly onProfileHistoryMatchSelect: (
     item: MatchHistoryItem,
   ) => void | Promise<void>;
-  readonly onRevealReplay: (replayPath: string) => void | Promise<void>;
+  readonly onAnalyzeReplay: (matchId: string) => void;
+  readonly locale: AppLanguage;
+  readonly onLibrary: (target: LibraryTarget) => void;
+  readonly onRevealReplay: (request: RevealReplayRequest) => Promise<void>;
+  readonly onApplyTags: ApplyTags;
   readonly onStrategyTagAdd: (
     race: Race,
     currentTags: readonly string[],
@@ -1494,6 +1645,7 @@ type OpponentWorkspaceProps = {
     currentTags: readonly string[],
     tagIndex: number,
   ) => void | Promise<void>;
+  readonly livePlayer?: MonitoringSessionPlayer;
   readonly primaryOpponent: Opponent | undefined;
   readonly selectedMatch: MatchHistoryItem | undefined;
   readonly selectedMatchId: string | undefined;
@@ -1524,6 +1676,7 @@ function OpponentWorkspace(props: OpponentWorkspaceProps) {
       ),
     [props.dashboardState.matches, props.primaryOpponent?.id],
   );
+  const liveRace = props.livePlayer && normalizeRace(props.livePlayer.race);
   const showMatchDetails =
     props.activeView === "opponents" &&
     props.opponentsTab === "history" &&
@@ -1539,7 +1692,7 @@ function OpponentWorkspace(props: OpponentWorkspaceProps) {
         {!showMatchDetails ? (
           <div className="panel-heading primary-panel-heading">
             <p className="eyebrow">{props.t("profile.opponentProfile")}</p>
-            {!props.primaryOpponent ? (
+            {!props.primaryOpponent && !props.livePlayer ? (
               <h3>{props.t("profile.noActive")}</h3>
             ) : null}
           </div>
@@ -1547,9 +1700,13 @@ function OpponentWorkspace(props: OpponentWorkspaceProps) {
 
         {showMatchDetails ? (
           <MatchDetailsPanel
+            key={props.selectedMatch?.match.id}
             detailsState={props.matchDetailsState}
             item={props.selectedMatch}
             onOpenOpponent={props.onOpenOpponentFromMatch}
+            onAnalyzeReplay={props.onAnalyzeReplay}
+            locale={props.locale}
+            onLibrary={props.onLibrary}
             onRevealReplay={props.onRevealReplay}
             onToggleFavorite={props.onMatchFavoriteToggle}
             t={props.t}
@@ -1557,23 +1714,35 @@ function OpponentWorkspace(props: OpponentWorkspaceProps) {
         ) : props.primaryOpponent ? (
           <OpponentRaceProfile
             latestMatch={latestMatch}
+            liveRace={liveRace}
+            liveMmr={props.livePlayer?.mmr}
             matches={props.dashboardState.matches}
             onAddInfoClick={props.onAddInfo}
             onMarkerToggle={props.onOpponentMarkerToggle}
             onPreviewVoiceClick={props.onOpponentVoicePreview}
             onOpenNotesClick={props.onOpenNotes}
             onHistoryMatchSelect={props.onProfileHistoryMatchSelect}
+            locale={props.locale}
+            onApplyTags={props.onApplyTags}
             onStrategyTagAdd={props.onStrategyTagAdd}
             onStrategyTagRemove={props.onStrategyTagRemove}
             opponent={props.primaryOpponent}
             t={props.t}
           />
+        ) : props.livePlayer && liveRace ? (
+          <div className="profile-placeholder" role="status">
+            <span className="race-mark">{liveRace === "Unknown" ? "?" : liveRace[0]}</span>
+            <div>
+              <strong>{props.livePlayer.name}</strong>
+              <p>{props.t(`game.${liveRace}`)} · MMR {props.livePlayer.mmr ?? "—"}</p>
+            </div>
+          </div>
         ) : (
           <div className="profile-placeholder">
             <span className="race-mark">?</span>
             <div>
               <strong>{props.t("profile.newGame")}</strong>
-              <p>{profileSummary(undefined, props.dashboardState)}</p>
+              <p>{profileSummary(props.dashboardState, props.t)}</p>
             </div>
           </div>
         )}
@@ -1584,7 +1753,7 @@ function OpponentWorkspace(props: OpponentWorkspaceProps) {
           <div
             className="tab-switcher"
             role="tablist"
-            aria-label="Opponents view"
+            aria-label={props.t("game.opponentView")}
           >
             <button
               aria-selected={props.opponentsTab === "known"}
@@ -1638,6 +1807,9 @@ function MatchDetailsPanel({
   detailsState,
   item,
   onOpenOpponent,
+  onAnalyzeReplay,
+  locale,
+  onLibrary,
   onRevealReplay,
   onToggleFavorite,
   t,
@@ -1645,12 +1817,18 @@ function MatchDetailsPanel({
   readonly detailsState: MatchDetailsState;
   readonly item: MatchHistoryItem | undefined;
   readonly onOpenOpponent: (opponentId: string) => void | Promise<void>;
-  readonly onRevealReplay: (replayPath: string) => void | Promise<void>;
+  readonly onAnalyzeReplay: (matchId: string) => void;
+  readonly locale: AppLanguage;
+  readonly onLibrary: (target: LibraryTarget) => void;
+  readonly onRevealReplay: (request: RevealReplayRequest) => Promise<void>;
   readonly onToggleFavorite: (matchId: string) => void | Promise<void>;
   readonly t: Translator;
 }) {
   const [activeGraphId, setActiveGraphId] = useState("armyValue");
-  const details = detailsState.details;
+  const [revealing, setRevealing] = useState(false);
+  const [copyBuild, setCopyBuild] = useState(false);
+  const [replayError, setReplayError] = useState<"missing" | "ambiguous" | "shell" | null>(null);
+  const details = detailsState.matchId === item?.match.id ? detailsState.details : null;
   const graphs = details?.graphs ?? [];
   const activeGraph =
     graphs.find((graph) => graph.id === activeGraphId) ?? graphs[0];
@@ -1675,6 +1853,21 @@ function MatchDetailsPanel({
 
   const match = details?.match ?? item.match;
   const matchFavorite = item.match.favorite;
+  const { id: matchId } = item.match;
+  const replayPath = item.match.replayPath?.trim() ? item.match.replayPath : undefined;
+  async function showReplay() {
+    if (!replayPath || revealing) return;
+    setRevealing(true);
+    setReplayError(null);
+    try {
+      await onRevealReplay({ matchId, replayPath });
+    } catch (error) {
+      const code = error instanceof Error ? error.message : String(error);
+      setReplayError(code === "replay_missing" ? "missing" : code === "replay_ambiguous" ? "ambiguous" : "shell");
+    } finally {
+      setRevealing(false);
+    }
+  }
   const opponent = details?.opponent ?? item.opponent;
   const mapName = details?.mapName ?? match.map ?? t("match.unknownMap");
   const buildOrders = details?.buildOrders ?? [];
@@ -1692,7 +1885,7 @@ function MatchDetailsPanel({
             {opponent ? formatOpponentDisplayName(opponent) : match.opponentId}
           </button>
           <span>
-            {match.opponentRace} / {match.result.toUpperCase()}
+            {t(`game.${match.opponentRace}`)} / {t(`game.${match.result}`).toUpperCase()}
           </span>
         </div>
         <div className="match-details-actions">
@@ -1714,21 +1907,45 @@ function MatchDetailsPanel({
           >
             {"\u2605"}
           </button>
+          <button type="button" className="ghost-button add-match-build" disabled={!replayPath}
+            title={replayPath ? undefined : t("match.noReplay")}
+            aria-expanded={copyBuild} onClick={() => setCopyBuild(shown => !shown)}>
+            <LibraryIcon name="build" />{uiText(locale, "addBuild")}
+          </button>
+          <button type="button" className="ghost-button analyze-replay" disabled={!replayPath}
+            title={t(replayPath ? "analysis.viewer" : "match.noReplay")}
+            onClick={() => onAnalyzeReplay(match.id)}>
+            {t("nav.analysis")}
+          </button>
           <button
-            className="ghost-button"
-            disabled={!match.replayPath}
-            onClick={() =>
-              match.replayPath ? void onRevealReplay(match.replayPath) : undefined
-            }
+            className="ghost-button reveal-replay"
+            aria-busy={revealing}
+            disabled={!replayPath || revealing}
+            title={t(replayPath ? "match.revealReplay" : "match.noReplay")}
+            onClick={() => void showReplay()}
             type="button"
           >
-            {t("match.replayFile")}
+            {t(revealing ? "match.locatingReplay" : "match.replayFile")}
           </button>
         </div>
       </div>
+      {replayError && (
+        <p className="form-status error replay-error" role="alert">
+          {t(replayError === "missing" ? "match.replayMissing" :
+            replayError === "ambiguous" ? "match.replayAmbiguous" : "match.replayShellError")}
+        </p>
+      )}
 
+      {copyBuild && replayPath && <MatchBuildPicker matchId={matchId} replayPath={replayPath}
+        map={match.map ?? ""} date={formatShortDateTime(match.playedAt)} locale={locale}
+        onSaved={entry => onLibrary({kind:"build",entry})} />}
       <div className="match-details-stats">
-        <MetricCard label={t("match.map")} value={mapName} />
+        <button type="button" className="match-detail-metric match-map-link"
+          title={uiText(locale, "openMapStatistics")}
+          onClick={() => onLibrary({kind:"map",id:mapKey(match.map)})}>
+          <span>{t("match.map")} <LibraryIcon name="next" /></span>
+          <strong title={mapName}>{mapName}</strong>
+        </button>
         <MetricCard
           label={t("match.matchTime")}
           value={formatShortDateTime(match.playedAt)}
@@ -1768,7 +1985,7 @@ function MatchDetailsPanel({
             className="match-player-pill"
             key={`${player.name}-${player.race}`}
           >
-            {player.name} / {player.race}
+            {player.name} / {t(`game.${player.race}`)}
             {player.apm ? ` / ${player.apm} APM` : ""}
           </span>
         ))}
@@ -1860,7 +2077,7 @@ function SuspicionPanel({
                 <div>
                   <strong>{player.playerName}</strong>
                   <span>
-                    {player.race} / {suspicionLevelText(player.level, t)}
+                    {t(`game.${player.race}`)} / {suspicionLevelText(player.level, t)}
                   </span>
                 </div>
                 <b>{player.score}%</b>
@@ -2128,7 +2345,7 @@ function OpponentInfoEditor(props: OpponentInfoEditorProps) {
                     ),
                   )
                 }
-                placeholder="Proxy, timing, weakness..."
+                placeholder={props.t("game.note")}
                 value={props.noteDraft}
               />
               <button
@@ -2187,7 +2404,8 @@ function OpponentInfoEditor(props: OpponentInfoEditorProps) {
 const LATEST_RELEASE_URL =
   "https://github.com/DizerArt/Sc2_Adjutant/releases/latest";
 
-function InfoView({ t }: { readonly t: Translator }) {
+function InfoView({ t, updates, language }: { readonly t: Translator; updates: UpdateState; language: AppLanguage }) {
+  const compose = !!globalThis.window?.sc2Assistant?.analysis;
   return (
     <section className="info-layout">
       <div className="panel info-panel info-panel-hero">
@@ -2195,9 +2413,26 @@ function InfoView({ t }: { readonly t: Translator }) {
           <p className="eyebrow">{t("info.about")}</p>
           <h3>SC2 Adjutant</h3>
         </div>
+        <UpdateButton state={updates} locale={language} detail />
         <p className="info-paragraph">{t("info.aboutBody1")}</p>
         <p className="info-paragraph">{t("info.aboutBody2")}</p>
       </div>
+
+      {compose && <section className="panel info-panel info-replays">
+        <div className="panel-heading">
+          <p className="eyebrow">{t("nav.analysis")}</p>
+          <h3>{t("info.analysisTitle")}</h3>
+        </div>
+        <p className="info-paragraph">{uiText(language, "analysisInspiration")}</p>
+        <ul className="info-stack-list">
+          <li><strong>{t("info.positionAuto")}</strong><span>{t("info.positionAutoBody")}</span></li>
+          <li><strong>{t("info.positionManual")}</strong><span>{t("info.positionManualBody")}</span></li>
+          <li><strong>{t("info.production")}</strong><span>{t("info.productionBody")}</span></li>
+          <li><strong>{t("info.vision")}</strong><span>{t("info.visionBody")}</span></li>
+          <li><strong>{t("info.analysisCache")}</strong><span>{t("info.analysisCacheBody")}</span></li>
+          <li><strong>{t("analysis.coach")}</strong><span>{t("info.coachBody")}</span></li>
+        </ul>
+      </section>}
 
       <div className="info-grid">
         <div className="panel info-panel">
@@ -2247,8 +2482,8 @@ function InfoView({ t }: { readonly t: Translator }) {
         </div>
         <ul className="info-stack-list">
           <li>
-            <strong>Electron</strong>
-            <span>{t("info.electronDescription")}</span>
+            <strong>{compose ? "Tauri + Rust" : "Electron"}</strong>
+            <span>{compose ? t("info.tauriDescription") : t("info.electronDescription")}</span>
           </li>
           <li>
             <strong>React + TypeScript</strong>
@@ -2267,8 +2502,8 @@ function InfoView({ t }: { readonly t: Translator }) {
             <span>{t("info.sc2ReaderDescription")}</span>
           </li>
           <li>
-            <strong>Node.js file system</strong>
-            <span>{t("info.fsDescription")}</span>
+            <strong>{compose ? "SQLite" : "Node.js file system"}</strong>
+            <span>{compose ? t("info.sqliteDescription") : t("info.fsDescription")}</span>
           </li>
         </ul>
       </div>
@@ -2307,6 +2542,8 @@ function InfoView({ t }: { readonly t: Translator }) {
           <h3>{t("info.tipsTitle")}</h3>
         </div>
         <ul className="info-tips-list">
+          {globalThis.window?.sc2Assistant?.toggleFullscreenWindow && <li>{t("info.tipWindow")}</li>}
+          <li>{t("info.tipReplay")}</li>
           <li>{t("info.tipDiagnostics")}</li>
           <li>{t("info.tipStorage")}</li>
           <li>{t("info.tipNotes")}</li>
@@ -2333,8 +2570,8 @@ function DiagnosticsView(props: DiagnosticsViewProps) {
   const statusItems = buildStatusItems(props.dashboardState, props.t);
 
   return (
-    <section className="diagnostics-layout">
-      <section className="status-grid" aria-label="System status">
+    <section className="diagnostics-layout" aria-label={props.t("header.diagnostics")}>
+      <section className="status-grid" aria-label={props.t("game.system")}>
         {statusItems.map((item) => (
           <article
             className="status-card"
@@ -2545,7 +2782,7 @@ function CandidateList({
         <span>{selectedCandidate.source}</span>
         <strong>{selectedCandidate.nickname}</strong>
         <small>
-          {selectedCandidate.race} /{" "}
+          {t(`game.${selectedCandidate.race}`)} /{" "}
           {selectedCandidate.region ? `${selectedCandidate.region} / ` : ""}
           {selectedCandidate.mmr
             ? `${selectedCandidate.mmr} MMR`
@@ -2597,11 +2834,11 @@ function OpponentProfileForm(props: OpponentProfileFormProps) {
             }
             value={props.draft.race}
           >
-            <option value="Unknown">Unknown</option>
-            <option value="Terran">Terran</option>
-            <option value="Protoss">Protoss</option>
-            <option value="Zerg">Zerg</option>
-            <option value="Random">Random</option>
+            <option value="Unknown">{props.t("game.Unknown")}</option>
+            <option value="Terran">{props.t("game.Terran")}</option>
+            <option value="Protoss">{props.t("game.Protoss")}</option>
+            <option value="Zerg">{props.t("game.Zerg")}</option>
+            <option value="Random">{props.t("game.Random")}</option>
           </select>
         </label>
         <label>
@@ -2664,7 +2901,7 @@ function OpponentProfileForm(props: OpponentProfileFormProps) {
               aliases: event.currentTarget.value,
             })
           }
-          placeholder="comma separated"
+          placeholder={props.t("game.separated")}
           value={props.draft.aliases}
         />
       </label>
@@ -2736,7 +2973,7 @@ function OpponentListView(props: OpponentListViewProps) {
     <div className="list-section">
       <div className="list-controls">
         <input
-          aria-label="Search opponents"
+          aria-label={props.t("list.searchOpponents")}
           onChange={(event) =>
             props.onFiltersChange({
               ...props.filters,
@@ -2757,11 +2994,11 @@ function OpponentListView(props: OpponentListViewProps) {
           value={props.filters.race}
         >
           <option value="All">{props.t("list.allRaces")}</option>
-          <option value="Terran">Terran</option>
-          <option value="Protoss">Protoss</option>
-          <option value="Zerg">Zerg</option>
-          <option value="Random">Random</option>
-          <option value="Unknown">Unknown</option>
+          <option value="Terran">{props.t("game.Terran")}</option>
+          <option value="Protoss">{props.t("game.Protoss")}</option>
+          <option value="Zerg">{props.t("game.Zerg")}</option>
+          <option value="Random">{props.t("game.Random")}</option>
+          <option value="Unknown">{props.t("game.Unknown")}</option>
         </select>
         <select
           aria-label={props.t("list.sort")}
@@ -2853,7 +3090,7 @@ function OpponentListView(props: OpponentListViewProps) {
                 {opponent.race.slice(0, 1)}
               </span>
               <strong>{formatOpponentDisplayName(opponent)}</strong>
-              <small>{formatOpponentRowMeta(opponent)}</small>
+              <small>{formatOpponentRowMeta(opponent, props.t)}</small>
               <OpponentMarkerStrip markers={opponent.markers ?? []} t={props.t} />
             </button>
           ))
@@ -2904,7 +3141,7 @@ function MatchHistoryList({
     <div className="list-section">
       <div className="list-controls">
         <input
-          aria-label="Search match history"
+          aria-label={t("list.searchMatchHistory")}
           onChange={(event) =>
             onFiltersChange({ ...filters, query: event.currentTarget.value })
           }
@@ -2922,11 +3159,11 @@ function MatchHistoryList({
           value={filters.race}
         >
           <option value="All">{t("list.allRaces")}</option>
-          <option value="Terran">Terran</option>
-          <option value="Protoss">Protoss</option>
-          <option value="Zerg">Zerg</option>
-          <option value="Random">Random</option>
-          <option value="Unknown">Unknown</option>
+          <option value="Terran">{t("game.Terran")}</option>
+          <option value="Protoss">{t("game.Protoss")}</option>
+          <option value="Zerg">{t("game.Zerg")}</option>
+          <option value="Random">{t("game.Random")}</option>
+          <option value="Unknown">{t("game.Unknown")}</option>
         </select>
         <select
           aria-label={t("list.sort")}
@@ -3004,7 +3241,7 @@ function MatchHistoryList({
                 key={match.id}
               >
                 <span className="result-chip" aria-hidden="true">
-                  {match.result.slice(0, 1).toUpperCase()}
+                  {match.result === "unknown" ? "?" : t(match.result === "win" ? "game.w" : "game.l")}
                 </span>
                 <button
                   className="match-row-body"
@@ -3020,11 +3257,11 @@ function MatchHistoryList({
                   </div>
                   <div className="match-row-meta">
                     <span className={`match-row-race race-${raceKey}`}>
-                      {match.opponentRace}
+                      {t(`game.${match.opponentRace}`)}
                     </span>
                     <span
                       className="match-row-duration"
-                      aria-label="Match duration"
+                      aria-label={t("match.duration")}
                     >
                       {match.durationSeconds
                         ? formatDuration(match.durationSeconds)
@@ -3087,13 +3324,13 @@ function formatDuration(seconds: number): string {
   return `${minutes}:${String(remainder).padStart(2, "0")}`;
 }
 
-function formatOpponentRowMeta(opponent: Opponent): string {
-  const parts: string[] = [`${opponent.encounters}g`];
+function formatOpponentRowMeta(opponent: Opponent, t: Translator): string {
+  const parts: string[] = [`${opponent.encounters}${t("game.count")}`];
   if (typeof opponent.mmrAtLastMatch === "number") {
     parts.push(`${opponent.mmrAtLastMatch} MMR`);
   }
   if (opponent.wins + opponent.losses > 0) {
-    parts.push(`${opponent.wins}W/${opponent.losses}L`);
+    parts.push(`${opponent.wins}${t("game.w")}/${opponent.losses}${t("game.l")}`);
   }
   return parts.join(" / ");
 }
@@ -3116,17 +3353,15 @@ type SettingsViewProps = {
   readonly t: Translator;
 };
 
-function SettingsView(props: SettingsViewProps) {
+function PlayerProfileSettings(props: SettingsViewProps) {
   const replaySyncLimitValid =
     props.replaySyncDraft.mode === "full" ||
     parseReplaySyncLimit(props.replaySyncDraft.limit) !== null;
 
   return (
-    <section className="settings-layout settings-layout-with-obs">
-      <ObsOverlaySettings language={props.settingsDraft.language} />
+    <section className="settings-layout player-profile-settings">
       <form className="panel settings-form" onSubmit={props.onSubmit}>
         <div className="panel-heading">
-          <p className="eyebrow">{props.t("settings.playerProfile")}</p>
           <h3>{props.t("settings.detection")}</h3>
         </div>
 
@@ -3148,6 +3383,7 @@ function SettingsView(props: SettingsViewProps) {
           <label>
             {props.t("settings.language")}
             <select
+              name="language"
               onChange={(event) =>
                 props.onChange({
                   ...props.settingsDraft,
@@ -3158,6 +3394,7 @@ function SettingsView(props: SettingsViewProps) {
             >
               <option value="en">{props.t("language.english")}</option>
               <option value="ru">{props.t("language.russian")}</option>
+              <option value="de">{props.t("language.german")}</option>
             </select>
           </label>
 
@@ -3172,7 +3409,7 @@ function SettingsView(props: SettingsViewProps) {
               }
               value={props.settingsDraft.region}
             >
-              <option value="unknown">Unknown</option>
+              <option value="unknown">{props.t("game.Unknown")}</option>
               <option value="eu">EU</option>
               <option value="us">US</option>
               <option value="kr">KR</option>
@@ -3191,11 +3428,11 @@ function SettingsView(props: SettingsViewProps) {
               }
               value={props.settingsDraft.defaultRace}
             >
-              <option value="Unknown">Unknown</option>
-              <option value="Terran">Terran</option>
-              <option value="Protoss">Protoss</option>
-              <option value="Zerg">Zerg</option>
-              <option value="Random">Random</option>
+              <option value="Unknown">{props.t("game.Unknown")}</option>
+              <option value="Terran">{props.t("game.Terran")}</option>
+              <option value="Protoss">{props.t("game.Protoss")}</option>
+              <option value="Zerg">{props.t("game.Zerg")}</option>
+              <option value="Random">{props.t("game.Random")}</option>
             </select>
           </label>
         </div>
@@ -3230,6 +3467,24 @@ function SettingsView(props: SettingsViewProps) {
           />
         </label>
 
+        <label className="toggle-row match-navigation">
+          <input
+            id="auto-switch-current-match"
+            aria-labelledby="match-navigation-label"
+            aria-describedby="match-navigation-hint"
+            checked={props.settingsDraft.autoSwitchToCurrentMatch}
+            onChange={(event) =>
+              props.onChange({
+                ...props.settingsDraft,
+                autoSwitchToCurrentMatch: event.currentTarget.checked,
+              })
+            }
+            type="checkbox"
+          />
+          <span id="match-navigation-label">{props.t("settings.autoSwitchToCurrentMatch")}</span>
+          <small id="match-navigation-hint">{props.t("settings.autoSwitchHint")}</small>
+        </label>
+
         <label className="toggle-row">
           <input
             checked={props.settingsDraft.externalSourcesEnabled}
@@ -3244,7 +3499,7 @@ function SettingsView(props: SettingsViewProps) {
           {props.t("settings.externalSources")}
         </label>
 
-        <p className="obs-native-label">{props.settingsDraft.language === "ru" ? "На экране игрока — отдельное окно" : "On the player's screen — separate window"}</p>
+        <p className="desktop-overlay-label">{uiText(props.settingsDraft.language, "onThePlayerSScreenSeparateWindow")}</p>
         <label className="toggle-row">
           <input
             checked={props.settingsDraft.overlayEnabled}
@@ -3631,9 +3886,10 @@ function headerEyebrow(view: ActiveView, t: Translator): string {
   const labels: Record<ActiveView, string> = {
     match: t("header.currentMatch"),
     opponents: t("header.localDatabase"),
-    diagnostics: t("header.diagnostics"),
+    maps: t("nav.maps"),
+    notes: t("nav.notes"),
+    analysis: t("header.analysis"),
     settings: t("header.settings"),
-    voice: t("header.voice"),
     info: t("header.about"),
   };
 
@@ -3647,9 +3903,10 @@ function headerTitle(
   const labels: Record<ActiveView, string> = {
     match: t("header.currentMatchTitle"),
     opponents: t("header.localDatabase"),
-    diagnostics: t("diagnostics.title"),
+    maps: t("nav.maps"),
+    notes: t("nav.notes"),
+    analysis: t("nav.analysis"),
     settings: t("header.settingsTitle"),
-    voice: t("header.voiceTitle"),
     info: t("header.aboutTitle"),
   };
 
@@ -3841,30 +4098,8 @@ function findCurrentMatchOpponent(
   monitoring: MonitoringStatus | null,
   userName?: string,
 ): Opponent | undefined {
-  const session = monitoring?.currentSession;
-  if (!session?.active || session.mode !== "ranked-1v1") {
-    return undefined;
-  }
-
-  // Once SC2 has reported a final result for either player the match is
-  // concluded. Treat the post-game score screen as "no active match" so the
-  // current-match card reverts to the empty state instead of lingering.
-  const resultUserPlayer = session.players.find((player) => player.isUser);
-  const userResult = resultUserPlayer?.result;
-  if (userResult === "Victory" || userResult === "Defeat") {
-    return undefined;
-  }
-  const anyConcludedResult = session.players.some(
-    (player) => player.result === "Victory" || player.result === "Defeat",
-  );
-  if (anyConcludedResult) {
-    return undefined;
-  }
-
-  const opponentPlayer = findCurrentMatchOpponentPlayer(
-    session.players,
-    userName,
-  );
+  const opponentPlayer = liveOpponentPlayer(monitoring, userName);
+  if (!opponentPlayer) return undefined;
   const opponentName = normalizePlayerIdentityName(opponentPlayer?.name);
   if (opponentName) {
     const sessionOpponent = opponents.find(
@@ -3897,15 +4132,18 @@ function findCurrentMatchOpponent(
   return undefined;
 }
 
+function liveOpponentPlayer(monitoring: MonitoringStatus | null, userName?: string) {
+  const session = monitoring?.currentSession;
+  if (!session?.active || session.mode !== "ranked-1v1" ||
+      session.players.some(p => p.result === "Victory" || p.result === "Defeat")) return undefined;
+  return findCurrentMatchOpponentPlayer(session.players,userName);
+}
+
 function findCurrentMatchOpponentPlayer(
   players: readonly MonitoringSessionPlayer[],
   userName: string | undefined,
 ): MonitoringSessionPlayer | undefined {
   const normalizedUserName = normalizePlayerIdentityName(userName);
-  if (!normalizedUserName) {
-    return undefined;
-  }
-
   const userPlayer = normalizedUserName
     ? (players.find(
         (player) =>
@@ -3944,23 +4182,28 @@ function normalizePlayerIdentityName(value: string | undefined): string {
     .toLowerCase();
 }
 
-function profileSummary(
-  opponent: Opponent | undefined,
-  state: DashboardState,
-): string {
-  if (opponent) {
-    const mmr = opponent.mmrAtLastMatch
-      ? `MMR ${opponent.mmrAtLastMatch}`
-      : "MMR unknown";
-    const league = opponent.league ?? "league unknown";
-    return `${mmr}, ${league}. Local record is loaded from persistent storage.`;
-  }
+function profileSummary(state: DashboardState, t: Translator): string {
+  return state.loadState === "error" ? state.errorMessage ?? t("game.loadingError") : t("game.state");
+}
 
-  if (state.loadState === "error") {
-    return state.errorMessage ?? "Unable to load application state.";
-  }
-
-  return "Monitoring is ready for ranked 1v1 detection.";
+// A language or navigation change should not restart live polling. A save
+// from another tab may have replaced the settings object since opening this form.
+function profileUiChanges(draft: SettingsDraft, settings: AppSettings) {
+  const saved = settingsDraftFromSettings(settings);
+  const onlyUiChanges = (Object.keys(saved) as (keyof SettingsDraft)[]).every((key) => {
+    if (key === "language" || key === "autoSwitchToCurrentMatch") return true;
+    if (key === "externalSources") {
+      return saved.externalSources.sc2Pulse === draft.externalSources.sc2Pulse &&
+        saved.externalSources.localFixture === draft.externalSources.localFixture;
+    }
+    return saved[key] === draft[key];
+  });
+  if (!onlyUiChanges) return null;
+  return {
+    ...(saved.language !== draft.language ? { language: draft.language } : {}),
+    ...(saved.autoSwitchToCurrentMatch !== draft.autoSwitchToCurrentMatch
+      ? { autoSwitchToCurrentMatch: draft.autoSwitchToCurrentMatch } : {}),
+  };
 }
 
 function settingsDraftFromSettings(settings: AppSettings): SettingsDraft {
@@ -3971,6 +4214,7 @@ function settingsDraftFromSettings(settings: AppSettings): SettingsDraft {
     defaultRace: settings.defaultRace,
     replayDirectory: settings.replayDirectory ?? "",
     pollingIntervalMs: String(settings.pollingIntervalMs),
+    autoSwitchToCurrentMatch: settings.autoSwitchToCurrentMatch ?? true,
     externalSourcesEnabled: settings.externalSourcesEnabled,
     externalSources: settings.externalSources,
     overlayEnabled: settings.overlayEnabled,
@@ -4041,12 +4285,6 @@ function opponentProfileDraftFromOpponent(
             : "",
     league:
       sourceCandidate?.league ?? raceProfile?.league ?? opponent.league ?? "",
-    strategyTags:
-      raceProfile?.strategyTags && raceProfile.strategyTags.length > 0
-        ? raceProfile.strategyTags.join(", ")
-        : targetRace === opponent.race
-          ? opponent.strategyTags.join(", ")
-          : "",
     confidenceScore:
       typeof sourceCandidate?.confidenceScore === "number"
         ? String(Math.round(sourceCandidate.confidenceScore * 100))
@@ -4114,7 +4352,6 @@ function defaultOpponentProfileDraft(): OpponentProfileDraft {
     aliases: "",
     mmrAtLastMatch: "",
     league: "",
-    strategyTags: "",
     confidenceScore: "",
   };
 }
@@ -4127,6 +4364,7 @@ function defaultSettingsDraft(): SettingsDraft {
     defaultRace: "Unknown",
     replayDirectory: "",
     pollingIntervalMs: "1000",
+    autoSwitchToCurrentMatch: true,
     externalSourcesEnabled: true,
     externalSources: {
       sc2Pulse: true,
@@ -4147,10 +4385,12 @@ function runtimeSnapshot(
       ? {
           running: monitoring.running,
           lastSavedMatchId: monitoring.lastSavedMatchId,
+          lastSavedAt: monitoring.lastSavedAt,
           lastDetectedOpponent: monitoring.lastDetectedOpponent,
           lastError: monitoring.lastError,
           session: monitoring.currentSession
             ? {
+                id: monitoring.currentSession.id,
                 active: monitoring.currentSession.active,
                 mode: monitoring.currentSession.mode,
                 players: monitoring.currentSession.players.map((player) => ({
@@ -4176,16 +4416,8 @@ function runtimeSnapshot(
   });
 }
 
-function splitDraftList(
-  value: string,
-  maxItems = Number.POSITIVE_INFINITY,
-  maxItemLength = Number.POSITIVE_INFINITY,
-): readonly string[] {
-  return value
-    .split(",")
-    .map((item) => item.trim().slice(0, maxItemLength))
-    .filter(Boolean)
-    .slice(0, maxItems);
+function splitDraftList(value: string): readonly string[] {
+  return value.split(",").map((item) => item.trim()).filter(Boolean);
 }
 
 function parseDraftNumber(value: string): number | undefined {

@@ -18,6 +18,7 @@ describe("FileAppSettingsRepository", () => {
 
     await expect(repository.read()).resolves.toMatchObject({
       region: "unknown",
+      autoSwitchToCurrentMatch: true,
       defaultRace: "Unknown",
       pollingIntervalMs: 1000,
       externalSourcesEnabled: true
@@ -35,6 +36,7 @@ describe("FileAppSettingsRepository", () => {
         defaultRace: "Protoss",
         replayDirectory: "A:\\Replays",
         pollingIntervalMs: 2000,
+        autoSwitchToCurrentMatch: false,
         overlayEnabled: true,
         overlayPlacementMode: true,
         overlayCustomPosition: { x: 640, y: 360 },
@@ -73,6 +75,7 @@ describe("FileAppSettingsRepository", () => {
 
     await expect(repository.read()).resolves.toMatchObject({
       overlayPlacementMode: false,
+      autoSwitchToCurrentMatch: true,
       externalSources: {
         sc2Pulse: true,
         localFixture: true

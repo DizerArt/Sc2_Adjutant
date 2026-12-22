@@ -26,9 +26,15 @@ const cargoArgs = {
   clippy: ['clippy', '--manifest-path', 'src-tauri/Cargo.toml', '--all-targets', '--locked', '--', '-D', 'warnings']
 };
 const executable = command === 'dev' || command === 'build' ? process.execPath : (process.platform === 'win32' ? 'cargo.exe' : 'cargo');
+const forwarded = process.argv.slice(3);
+// Debug builds read resources in place. Skip copying voice models and maps
+// into target/debug and relinking the shell after worker updates.
+if (command === 'dev' && !forwarded.includes('--release')) {
+  forwarded.unshift('--config', JSON.stringify({ bundle: { resources: [] } }));
+}
 const args = command === 'dev' || command === 'build'
-  ? [path.join(root, 'node_modules/@tauri-apps/cli/tauri.js'), command, ...process.argv.slice(3)]
-  : [...cargoArgs[command], ...process.argv.slice(3)];
+  ? [path.join(root, 'node_modules/@tauri-apps/cli/tauri.js'), command, ...forwarded]
+  : [...cargoArgs[command], ...forwarded];
 const child = spawn(executable, args, { cwd: root, env, stdio: 'inherit', windowsHide: true });
 child.on('error', (error) => { console.error(error.message); process.exitCode = 1; });
 child.on('exit', (code) => { process.exitCode = code ?? 1; });

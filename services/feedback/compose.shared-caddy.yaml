@@ -1,0 +1,13 @@
+# Attach an existing Caddy container to adjutant-feedback-proxy only at go-live.
+# Keep outbound Discord access on the app's own network.
+services:
+  feedback:
+    networks:
+      default: {}
+      feedback_edge:
+        aliases: [adjutant-feedback-api]
+networks:
+  default: {}
+  feedback_edge:
+    name: adjutant-feedback-proxy
+    internal: true

@@ -1,0 +1,372 @@
+:root {
+  font-size: clamp(16px, 1vw, 20px);
+  scrollbar-color: #37576b #0a111c;
+  scrollbar-width: thin;
+}
+
+:focus-visible {
+  outline: 2px solid #89dbff;
+  outline-offset: -2px;
+}
+
+.window-titlebar-button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.window-fullscreen[aria-pressed="true"] { color: #ffd86b; }
+
+.sidebar {
+  min-height: 0;
+  overflow-y: auto;
+  gap: clamp(12px, 2.45vh, 26px);
+  padding: clamp(12px, 2.5vh, 26px) clamp(10px, 1vw, 18px);
+}
+
+.sidebar h1 { font-size: clamp(1.13rem, 1.8vw, 1.7rem); }
+
+.adjutant-avatar {
+  max-width: min(100%, 24vh);
+  align-self: center;
+  flex: none;
+}
+
+.nav-item {
+  min-height: clamp(36px, 4.65vh, 54px);
+  padding-inline: clamp(10px, 1vw, 18px);
+}
+
+.content-area {
+  grid-template-rows: auto minmax(0, 1fr);
+  min-height: 0;
+  padding: clamp(8px, 1.55vh, 20px) clamp(8px, 1vw, 20px);
+}
+
+.workspace {
+  gap: clamp(8px, 0.9vw, 16px);
+}
+
+.workspace > .secondary-panel,
+.workspace > .primary-panel {
+  min-width: 0;
+  padding: clamp(8px, 0.8vw, 16px);
+}
+
+.workspace > .secondary-panel {
+  container: directory / inline-size;
+}
+
+.secondary-panel .tab-switcher button {
+  min-height: 34px;
+  padding: 3px 4px;
+  letter-spacing: 0.1em;
+  font-size: 0.73rem;
+}
+
+.list-section > :is(.list-controls, .list-count, .list-pagination) {
+  flex: none;
+  min-width: 0;
+}
+
+.list-controls:has(select:nth-of-type(3)) {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.list-section :is(.opponent-list, .match-list) {
+  flex: 1;
+  min-width: 0;
+  padding-bottom: 4px;
+}
+
+.list-section .opponent-row { min-height: 43px; }
+.list-section .match-row { min-height: 58px; }
+.opponent-row small, .match-row-map, .match-row-duration, .match-row-time { font-size: 0.72rem; }
+.list-section .list-pagination .ghost-button { padding-inline: 14px; }
+
+@container directory (max-width: 310px) {
+  .list-controls { gap: 5px; }
+  .list-controls select { padding-inline: 3px; font-size: 0.74rem; }
+  .opponent-marker-filter { grid-template-columns: repeat(3, 26px); gap: 3px; }
+  .opponent-marker-filter button { width: 26px; height: 28px; }
+  .opponent-row { padding-inline: 6px; column-gap: 6px; }
+  .opponent-marker-strip { grid-template-columns: repeat(3, 22px); gap: 3px; }
+  .opponent-marker-strip span { width: 22px; }
+  .list-section .list-pagination { gap: 4px; }
+  .list-section .list-pagination .ghost-button { padding-inline: 8px; }
+  .pagination-label { font-size: 0.69rem; letter-spacing: 0.03em; }
+}
+
+@container directory (max-width: 265px) {
+  .list-controls, .list-controls:has(select:nth-of-type(3)) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .list-controls > :last-child { grid-column: 1 / -1; }
+  .opponent-marker-filter { justify-self: center; grid-template-columns: repeat(3, 40px); }
+  .opponent-marker-filter button { width: 100%; }
+}
+
+@media (max-height: 740px) {
+  .sidebar { gap: 12px; padding-block: 12px; }
+  .sidebar .adjutant-avatar { max-width: min(100%, 20vh); }
+  .sidebar .nav-list { gap: 5px; }
+  .sidebar-version-row { margin-top: 0; }
+  .top-bar { padding-bottom: 5px; }
+  .top-bar h2 { font-size: 1.12rem; }
+  .content-area { gap: 7px; }
+  .primary-panel-heading { padding-bottom: 4px; }
+  .secondary-panel .list-section { gap: 5px; }
+  .secondary-panel .list-pagination .ghost-button { min-height: 28px; }
+}
+
+/* A horizontal navigation strip leaves both the dossier and match list usable. */
+@media (max-width: 1199px), (max-height: 605px) {
+  .app-frame:not(.app-frame-compact) .app-shell {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .sidebar {
+    flex-direction: row;
+    align-items: center;
+    border-right: 0;
+    border-bottom: 1px solid rgba(121, 207, 255, 0.28);
+    padding: 6px 10px;
+    overflow: visible;
+  }
+
+  .sidebar::before, .sidebar .brand-block, .sidebar .adjutant-avatar,
+  .sidebar-author, .sidebar .nav-list::before { display: none; }
+
+  .nav-list {
+    flex: 1;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 5px;
+  }
+
+  .nav-item {
+    text-align: center;
+    padding: 4px;
+    min-height: 32px;
+    font-size: 0.77rem;
+    letter-spacing: 0.06em;
+    clip-path: polygon(0 0, calc(100% - 7px) 0, 100% 7px, 100% 100%, 7px 100%, 0 calc(100% - 7px));
+  }
+
+  .sidebar-version-row { margin-top: 0; padding: 3px 8px; }
+  .sidebar-monitoring-error { display: none; }
+}
+
+@media (max-width: 1040px) {
+  .sidebar-version-row { display: none; }
+  .top-bar { flex-direction: row; padding-bottom: 5px; }
+  .title-line { gap: 6px; }
+  .top-bar h2 { font-size: 1.08rem; }
+}
+
+@media (max-width: 850px) {
+  .sidebar .nav-item { letter-spacing: 0.03em; }
+  .workspace:not(.workspace-current-match) { grid-template-columns: minmax(0, 1fr) 276px; }
+  .workspace > .secondary-panel { padding: 7px; }
+  .app-frame-compact .workspace:not(.workspace-current-match) {
+    grid-template-columns: minmax(0, 1fr) clamp(240px, 36vw, 276px);
+  }
+}
+
+/* Each race theme uses the same content flow. Keep the artwork in frame and
+   let the details scroll independently when vertical space runs out. */
+.race-profile[data-race] .race-stage-portrait { object-fit: contain; object-position: center; }
+.race-profile[data-race] .race-profile-right {
+  container: opponent / inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: clamp(7px, 1.05vh, 16px);
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+}
+
+.race-profile-right > * { flex: 0 0 auto; min-width: 0; }
+.race-profile .opponent-title-row { margin-top: 0; align-items: center; }
+.race-profile[data-race] .opponent-title-row .panel-title { margin: 0; padding: 0; }
+.race-profile[data-race] .profile-identity {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  margin-top: 0;
+  column-gap: 12px;
+}
+
+.profile-identity > :is(.identity-name, .race-tabs, .identity-battletag) {
+  grid-column: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.profile-shortcuts {
+  display: grid;
+  grid-column: 2;
+  grid-row: 1 / 4;
+  gap: 6px;
+  align-self: center;
+}
+
+.profile-shortcuts > button {
+  min-width: 0;
+  width: 100%;
+  padding: 4px 10px;
+  font-size: 0.68rem;
+  letter-spacing: 0.09em;
+  min-height: 31px;
+}
+
+.race-profile .profile-history-popover {
+  position: static;
+  width: auto;
+  max-height: min(360px, 55vh);
+  overflow: auto;
+}
+
+.race-profile[data-race] .identity-mmr {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 9px;
+}
+
+.race-profile[data-race] .profile-tags[data-has-tags] {
+  flex: 1 0 auto;
+  min-height: 54px;
+  max-height: none;
+  align-content: start;
+  grid-template-rows: auto auto;
+}
+
+.race-profile[data-race] .bar-row {
+  grid-template-columns: 8.5rem minmax(0, 1fr) 4rem;
+}
+
+.race-profile[data-race] .bar-label,
+.race-profile[data-race] .bar-rating {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.race-profile[data-race] .tag-add-toggle { width: 24px; height: 24px; }
+.race-profile[data-race] .tag-chip { font-size: 0.7rem; }
+.race-profile[data-race] .profile-meta span { font-size: 0.7rem; letter-spacing: 0.06em; }
+.race-profile[data-race] .primary-button { min-height: 32px; }
+.race-profile[data-race] .profile-stat-cards .stat-card {
+  grid-template-columns: 24px minmax(0, 1fr);
+  align-content: center;
+  column-gap: 6px;
+}
+
+@container dossier (max-width: 730px) {
+  .race-profile[data-race] { padding: 6px; gap: 7px; }
+  .race-profile[data-race] :is(.race-profile-right, .race-profile-left) { padding: 8px; }
+  .race-profile[data-race] .race-label { font-size: 0.9rem; letter-spacing: 0.12em; }
+  .race-profile[data-race] .race-label-glyph { width: 10px; }
+  .race-profile[data-race] .race-profile-left .panel-title { font-size: 0.8rem; }
+}
+
+@container dossier (max-width: 596px) {
+  .race-profile[data-race] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 64px minmax(0, 1fr);
+  }
+
+  .race-profile[data-race] .race-profile-left {
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    padding: 4px 12px;
+  }
+
+  .race-profile[data-race] .race-profile-left .panel-title { display: none; }
+  .race-profile[data-race] .race-stage { width: 100px; height: 100%; flex: none; }
+  .race-profile[data-race] .race-stage-portrait { object-fit: cover; object-position: 50% 12%; }
+  .race-profile[data-race] .race-label { border: 0; padding: 0; margin: 0; }
+  .match-details-hero { flex-wrap: wrap; gap: 8px; padding: 10px; }
+  .match-details-stats, .suspicion-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .match-details-section-head { flex-wrap: wrap; }
+  .build-order-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+@container opponent (max-width: 500px) {
+  .race-profile[data-race] .profile-stat-cards .stat-card {
+    display: flex;
+    flex-direction: column;
+    padding: 6px;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    min-height: 52px;
+  }
+
+  .race-profile[data-race] .profile-stat-cards .stat-card .stat-icon { display: none; }
+  .race-profile[data-race] .profile-stat-cards .stat-card .stat-label,
+  .race-profile[data-race] .profile-meta span {
+    font-size: 0.69rem;
+    letter-spacing: 0.04em;
+    overflow-wrap: anywhere;
+  }
+
+  .race-profile[data-race] .profile-meta div { padding: 5px; }
+  .race-profile[data-race] .bar-row { grid-template-columns: 8rem minmax(0, 1fr) 3.5rem; }
+  .race-profile[data-race] .bar-rating { letter-spacing: 0.04em; font-size: 0.68rem; }
+}
+
+@container opponent (max-width: 420px) {
+  .race-profile[data-race] .profile-identity { grid-template-columns: minmax(0, 1fr); }
+  .profile-shortcuts { grid-column: 1; grid-row: auto; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .race-profile[data-race] .identity-name { font-size: 1.1rem; }
+  .race-profile[data-race] .opponent-title-main .panel-title { font-size: 0.81rem; letter-spacing: 0.1em; }
+  .race-profile[data-race] .profile-meta strong { font-size: 0.78rem; }
+  .race-profile[data-race] .bar-row { column-gap: 5px; }
+}
+
+@container opponent (max-width: 335px) {
+  .race-profile[data-race] .bar-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 4px;
+  }
+  .race-profile[data-race] .progress-track { grid-row: 2; grid-column: 1 / -1; height: 9px; }
+}
+
+@media (max-height: 760px) {
+  .race-profile[data-race] .race-profile-right { gap: 7px; }
+  .race-profile[data-race] .playstyle-analysis { padding: 7px 10px; }
+  .race-profile[data-race] .bar-row { margin-block: 2px; }
+  .race-profile[data-race] .profile-tags[data-has-tags] { min-height: 50px; }
+}
+
+.info-editor-layout .editor-main-panel { overflow-y: auto; }
+.info-editor-layout .editor-notes-grid { max-height: none; overflow: visible; }
+.info-editor-layout .notes-list { overflow: auto; }
+.info-layout > * { flex-shrink: 0; }
+.match-details { align-content: start; grid-auto-rows: max-content; }
+.match-details > *, .match-details-hero > div, .match-details-section { min-width: 0; }
+.match-details-opponent-link { max-width: 100%; overflow-wrap: anywhere; }
+.match-details-actions { flex-wrap: wrap; }
+.match-details .metric-card { overflow-wrap: anywhere; }
+
+.settings-view, .settings-tab-panel > *, .settings-form label, .replay-sync-panel label,
+.settings-form fieldset, .diagnostics-panel, .diagnostics-layout .status-card { min-width: 0; }
+.settings-form label, .diagnostics-panel { overflow-wrap: anywhere; }
+.settings-tabs svg { flex: none; }
+.settings-tab-panel .form-actions { flex-wrap: wrap; }
+.settings-tab-panel .voice-runtime-status { flex-wrap: wrap; }
+.settings-tab-panel .settings-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+@media (min-width: 1280px) {
+  .player-profile-settings .settings-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+@media (max-width: 940px) {
+  .settings-layout.player-profile-settings { grid-template-columns: minmax(0,1fr); }
+  .player-profile-settings > :is(.settings-form, .replay-sync-panel, .danger-zone) {
+    grid-column: auto;
+    grid-row: auto;
+  }
+  .settings-tabs button { font-size: 0.75rem; letter-spacing: 0.05em; gap: 6px; }
+  .status-grid { gap: 8px; }
+}

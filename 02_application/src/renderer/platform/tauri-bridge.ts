@@ -39,10 +39,61 @@ export function createTauriBridge(transport: DesktopTransport): Sc2AssistantBrid
   const bridge: Sc2AssistantBridge = {
     version: "0.1.0",
     getAppVersion: () => call("getAppVersion"),
+    feedback: {
+      status: () => call("feedbackStatus"),
+      chooseReplay: expectedId => call("chooseFeedbackReplay", expectedId ?? null),
+      discardReplay: ticket => call("discardFeedbackReplay", ticket),
+      send: request => call("sendFeedback", request),
+    },
+    strategy: {
+      status: () => call("coachKeyStatus"),
+      local: selection => call("replayTags", selection),
+      suggest: (selection, language, model) => call("suggestTags", { ...selection, language, model }),
+      edit: change => call("editStrategyTags", change),
+    },
+    updates: {
+      check: install => call("composeUpdate", { install }),
+      onProgress: listener => subscribe(transport, "compose-update-progress", listener),
+    },
+    analysis: {
+      status: () => call("getPostmatchStatus"),
+      data: id => call("getAnalysisData", { id }),
+      choose: () => call("chooseAnalysisReplay"),
+      latest: () => call("prepareLatestAnalysis"),
+      prepare: matchId => call("preparePostmatch", { matchId }),
+      map: hash => call("analysis_map", { hash }),
+      cache: () => call("analysisCache"),
+      clearCache: target => call("clearAnalysisCache", target),
+      positionStatus: id => call("positionStatus", { id }),
+      refinePositions: id => call("refinePositions", { id }),
+      cancelPositions: id => call("cancelPositions", { id }),
+      positions: id => call("analysis_positions", { id }),
+      onUpdate: listener => subscribe(transport, "postmatch-updated", listener),
+      keyStatus: () => call("coachKeyStatus"),
+      saveKey: (key, provider) => call("saveCoachKey", provider ? { provider, key } : key),
+      removeKey: provider => call("removeCoachKey", provider ?? null),
+      checkKey: provider => call("checkCoachKey", provider),
+      refreshRouterModels: () => call("refreshRouterModels"),
+      coachUsage: period => call("coachUsage", period),
+      saveCoachPreferences: (model, language, tagModel) => call("saveCoachPreferences",
+        tagModel === undefined ? { model, language } : { model, language, tagModel }),
+      coachHistory: (id, pid, language) => call("coachHistory", { id, pid, language }),
+      previewCoach: (id, pid, language, model) => call("previewCoach", { id, pid, language, model }),
+      coach: (id, pid, language, model) => call("requestCoach", { id, pid, language, model }),
+    },
     getDiagnostics: () => call("getDiagnostics"),
     getSettings: () => call("getSettings"),
     saveSettings: (request) => call("saveSettings", request),
     listOpponents: () => call("listOpponents"),
+    notebook: {
+      list: () => call("listNotebook"),
+      matchBuilds: request => call("matchBuilds", request),
+      save: (content, previous) => call("saveNotebookEntry", { content, previous }),
+      remove: version => call("removeNotebookEntry", version),
+      marks: () => call("listMapMarks"),
+      mark: mark => call("setMapMark", mark),
+    },
+    editOpponentNote: request => call("editOpponentNote", request),
     addOpponentNote: (request) => call("addOpponentNote", request),
     removeOpponentNote: (request) => call("removeOpponentNote", request),
     updateOpponentProfile: (request) => call("updateOpponentProfile", request),
@@ -63,6 +114,9 @@ export function createTauriBridge(transport: DesktopTransport): Sc2AssistantBrid
     stopReplayWatcher: () => call("stopReplayWatcher"),
     getReplayWatcherStatus: () => call("getReplayWatcherStatus"),
     minimizeWindow: () => call("minimizeWindow"),
+    getWindowState: () => call("getWindowState"),
+    toggleMaximizeWindow: () => call("toggleMaximizeWindow"),
+    toggleFullscreenWindow: () => call("toggleFullscreenWindow"),
     closeWindow: () => call("closeWindow"),
     setCompactWindow: (request) => call("setCompactWindow", request),
     showOverlay: () => call("showOverlay"),
@@ -71,16 +125,6 @@ export function createTauriBridge(transport: DesktopTransport): Sc2AssistantBrid
     setOverlayPlacementMode: (enabled) => call("setOverlayPlacementMode", { enabled }),
     onVoiceSpeak: (listener) => subscribe(transport, "voice-speak", listener),
     listAvailableVoices: () => call("listAvailableVoices"),
-    getObsOverlayInfo: () => call("getObsOverlayInfo"),
-    configureObsOverlay: (request) => call("configureObsOverlay", request),
-    openObsOverlayPreview: () => call("openObsOverlayPreview"),
-    getSmartOverlaySettings: () => call("getSmartOverlaySettings"),
-    saveSmartOverlayDraft: (request) => call("saveSmartOverlayDraft", request),
-    applySmartOverlay: (request) => call("applySmartOverlay", request),
-    chooseSmartOverlayImage: (request) => call("chooseSmartOverlayImage", request),
-    getPostmatchStatus: () => call("getPostmatchStatus"),
-    preparePostmatch: (request) => call("preparePostmatch", request),
-    choosePostmatchReplay: () => call("choosePostmatchReplay")
   };
   return Object.freeze(bridge);
 }
@@ -111,7 +155,9 @@ export async function initializeDesktopBridge(): Promise<void> {
     import("@tauri-apps/api/event")
   ]);
   installBridge(window, createTauriBridge({
-    invoke: (command, payload) => invoke("dispatch", { command, payload }),
+    invoke: (command, payload) => command === "analysis_map" || command === "analysis_positions"
+      ? invoke(command, payload as { hash: string } | { id: string })
+      : invoke("dispatch", { command, payload }),
     listen: <T>(event: string, listener: (payload: T) => void) =>
       listen<T>(event, (nativeEvent) => listener(nativeEvent.payload)),
     reportSubscriptionError: (event, error) => console.error(`Desktop event ${event} could not be registered`, error)

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { HandleDetectedGame } from "../../../src/application/use-cases/handle-detected-game.js";
 import { OpponentEnrichmentService } from "../../../src/application/services/opponent-enrichment-service.js";
 import type { EnrichmentCandidateSnapshot } from "../../../src/domain/entities/enrichment-candidate-snapshot.js";
-import type { GameSession } from "../../../src/domain/entities/game-session.js";
+import { toGameSession, type GameSession } from "../../../src/domain/entities/game-session.js";
 import type { Match } from "../../../src/domain/entities/match.js";
 import type { Opponent } from "../../../src/domain/entities/opponent.js";
 import type {
@@ -16,6 +16,50 @@ import type { OpponentRepository } from "../../../src/domain/repositories/oppone
 import type { EntityId } from "../../../src/domain/value-objects/entity-id.js";
 
 describe("HandleDetectedGame", () => {
+  it("uses the live abbreviated race and a matching rating before the replay exists", async () => {
+    const opponentRepository = new InMemoryOpponentRepository();
+    const matchRepository = new InMemoryMatchRepository();
+    const source = new FakeSource("SC2Pulse", [{
+      source: "SC2Pulse", nickname: "Opponent", race: "Terran", aliases: [],
+      mmr: 5123, league: "Master", confidenceScore: 0.85
+    }]);
+    const session = toGameSession({
+      displayTime: 9, isReplay: false,
+      players: [
+        { id: 1, name: "Local", type: "user", race: "Terr", result: "Undecided" },
+        { id: 2, name: "Opponent", type: "user", race: "Terr", result: "Undecided" }
+      ]
+    }, "2026-12-20T13:00:00.000Z");
+    const dependencies = { opponentRepository, matchRepository };
+    const register = new HandleDetectedGame(dependencies);
+    await register.execute({ userName: "Local", session: { ...session, id: "previous",
+      startedAt: "2026-12-19T13:00:00.000Z",
+      players: [session.players[0]!, { name: "Opponent", race: "Protoss", mmr: 4000, result: "Victory" }] } });
+    const handle = new HandleDetectedGame({ ...dependencies, enrichmentService: new OpponentEnrichmentService([source]) });
+    const live = await handle.execute({ userName: "Local", region: "EU", session });
+    expect(source.queries[0]).toMatchObject({ race: "Terran", region: "EU" });
+    expect(source.queries[0]?.observedMmr).toBeUndefined();
+    expect(live?.match).toMatchObject({ opponentRace: "Terran", result: "unknown" });
+    expect(live?.enrichedOpponent.raceProfiles?.Terran?.mmrAtLastMatch).toBe(5123);
+    expect(live?.enrichedOpponent.raceProfiles?.Protoss?.mmrAtLastMatch).toBe(4000);
+    expect(live?.enrichedOpponent.mmrAtLastMatch).toBe(5123);
+  });
+
+  it("updates a provisional race in place once the actual race arrives", async () => {
+    const opponentRepository = new InMemoryOpponentRepository();
+    const matchRepository = new InMemoryMatchRepository();
+    const register = new HandleDetectedGame({opponentRepository, matchRepository});
+    const poll = (actualRace?: string) => register.execute({userName: "Local",
+      session: toGameSession({displayTime: 1, players: [
+        {name:"Local", race:"Prot"}, {name:"Enemy", race:"Rand", actualRace}
+      ]}, "2026-12-20T13:00:00.000Z")});
+    expect((await poll())?.match.opponentRace).toBe("Random");
+    expect((await poll("Terr"))?.match.opponentRace).toBe("Terran");
+    expect((await poll())?.match.opponentRace).toBe("Terran");
+    expect(await matchRepository.findAll()).toHaveLength(1);
+    expect((await opponentRepository.findAll())[0]?.encounters).toBe(1);
+  });
+
   it("registers a detected game without enrichment when no service is configured", async () => {
     const opponentRepository = new InMemoryOpponentRepository();
     const matchRepository = new InMemoryMatchRepository();

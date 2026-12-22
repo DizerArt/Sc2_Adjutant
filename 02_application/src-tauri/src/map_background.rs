@@ -172,7 +172,7 @@ fn geometry_sha(value: &Value) -> String {
     )
 }
 fn public_descriptor(value: &Value) -> Value {
-    json!({"status":"ready","map_sha256":value["map_sha256"],"image_sha256":value["image_sha256"],"source_kind":value["source_kind"],"image_size":value["image_size"],"bounds":{"min_x":value["bounds"]["min_x"],"min_y":value["bounds"]["min_y"],"max_x":value["bounds"]["max_x"],"max_y":value["bounds"]["max_y"]},"registration":{"accuracy":"approximate","ground_control_verified":false,"method":if value["source_kind"]=="editor-export"{"camera-bounds"}else{"MapInfo-Minimap-center-crop"}},"url":format!("/api/overlay/maps/{}/image",value["image_sha256"].as_str().unwrap_or(""))})
+    json!({"status":"ready","map_sha256":value["map_sha256"],"image_sha256":value["image_sha256"],"source_kind":value["source_kind"],"image_size":value["image_size"],"bounds":{"min_x":value["bounds"]["min_x"],"min_y":value["bounds"]["min_y"],"max_x":value["bounds"]["max_x"],"max_y":value["bounds"]["max_y"]},"registration":{"accuracy":"approximate","ground_control_verified":false,"method":if value["source_kind"]=="editor-export"{"camera-bounds"}else{"MapInfo-Minimap-center-crop"}}})
 }
 pub fn image(profile: &Path, image_sha: &str) -> Result<Vec<u8>, String> {
     if !is_sha(image_sha) {
@@ -227,7 +227,9 @@ fn publish(
     )?;
     Ok(public_descriptor(&value))
 }
-fn editor(profile: &Path, bank: &Path, map_sha: &str) -> Result<Value, String> {
+// Both the exact replay background and an optional map-directory preview
+// resolve through the bundled allowlist. View code never supplies a path.
+fn bank_image(bank: &Path, matches: impl Fn(&Value) -> bool) -> Result<(Value, Vec<u8>), String> {
     let catalog: Value =
         serde_json::from_slice(&read_bounded(&bank.join("catalog.json"), MAX_CATALOG)?)
             .map_err(|_| "Invalid editor catalog")?;
@@ -238,14 +240,7 @@ fn editor(profile: &Path, bank: &Path, map_sha: &str) -> Result<Value, String> {
         .as_array()
         .filter(|a| a.len() <= 1024)
         .ok_or("Invalid editor catalog maps")?;
-    let matching = rows
-        .iter()
-        .filter(|row| {
-            row["map_sha256"]
-                .as_array()
-                .is_some_and(|a| a.iter().any(|v| v == map_sha))
-        })
-        .collect::<Vec<_>>();
+    let matching = rows.iter().filter(|row| matches(row)).collect::<Vec<_>>();
     if matching.len() != 1 {
         return Err("No unique exact editor export".into());
     }
@@ -271,6 +266,24 @@ fn editor(profile: &Path, bank: &Path, map_sha: &str) -> Result<Value, String> {
     if row["image_size"] != json!([size.0, size.1]) {
         return Err("Editor image dimensions mismatch".into());
     }
+    Ok((row.clone(), bytes))
+}
+
+#[cfg(any(feature = "desktop", test))]
+pub(crate) fn preview(bank: &Path, hash: &str) -> Result<Vec<u8>, String> {
+    if !is_sha(hash) {
+        return Err("Invalid preview hash".into());
+    }
+    let (_, bytes) = bank_image(bank, |row| row["image_sha256"] == hash)?;
+    Ok(bytes)
+}
+
+fn editor(profile: &Path, bank: &Path, map_sha: &str) -> Result<Value, String> {
+    let (row, bytes) = bank_image(bank, |row| {
+        row["map_sha256"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|v| v == map_sha))
+    })?;
     publish(
         profile,
         map_sha,
@@ -522,6 +535,18 @@ mod tests {
         std::fs::write(root.join("map.png"), &bytes).unwrap();
         std::fs::write(root.join("catalog.json"),json!({"schema_version":1,"maps":[{"image":"map.png","image_sha256":digest(&bytes),"image_size":[6,4],"map_sha256":[map_sha],"bounds":{"min_x":2,"min_y":4,"max_x":8,"max_y":8}}]}).to_string()).unwrap();
         root
+    }
+    #[test]
+    fn previews_accept_only_catalog_images_and_leave_the_cache_alone() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = bank(directory.path(), &"a".repeat(64));
+        let hash = digest(&png());
+        assert_eq!(preview(&db, &hash).unwrap(), png());
+        assert!(preview(&db, "../map.png").is_err());
+        assert!(preview(&db, &"0".repeat(64)).is_err());
+        std::fs::write(db.join("map.png"), b"other").unwrap();
+        assert!(preview(&db, &hash).is_err());
+        assert!(!root(directory.path()).exists());
     }
     #[test]
     fn mapinfo_minimap_crop_and_both_tga_origins_match_world_orientation() {

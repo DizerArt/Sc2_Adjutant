@@ -1,0 +1,3 @@
+# Public HTTPS endpoint for this build. Leave blank for manual Discord support.
+# Never put a Discord webhook or a credential in this file.
+https://feedback-adjutant.rts-vision.com/v1/feedback

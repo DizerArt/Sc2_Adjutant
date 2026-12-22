@@ -12,6 +12,7 @@ const NORMALIZED_RACES: Record<string, Race> = {
   prot: "Protoss",
   p: "Protoss",
   random: "Random",
+  rand: "Random",
   r: "Random"
 };
 

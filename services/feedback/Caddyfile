@@ -1,0 +1,18 @@
+{
+	servers {
+		timeouts {
+			read_header 10s
+			read_body 15s
+		}
+	}
+}
+
+{$FEEDBACK_DOMAIN} {
+	header -Server
+	request_body {
+		max_size 1572864
+	}
+	reverse_proxy feedback:8080 {
+		header_up X-Real-IP {http.request.remote.host}
+	}
+}

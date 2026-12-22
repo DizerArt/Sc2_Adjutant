@@ -44,10 +44,14 @@ try {
     $checks.installed = $true
     if ((Get-FileHash -LiteralPath $main -Algorithm SHA256).Hash -ne (Get-NsisExecutableHash (Join-Path $applicationRoot 'src-tauri/target/release/sc2-adjutant-compose.exe'))) { throw 'Installed executable differs from the current NSIS-patched build.' }
     $pairs = @()
-    foreach ($mapping in @(@('resources/compose-runtime','compose-runtime'),@('resources/map-bank','map-bank'),@('resources/voice-wasm','voice-wasm'),@('resources/voice-models','voice-models'),@('dist-obs','obs-web'))) {
+    $resources = (Get-Content -LiteralPath (Join-Path $applicationRoot 'src-tauri/tauri.conf.json') -Raw -Encoding UTF8 | ConvertFrom-Json).bundle.resources
+    $voiceWasm = @($resources.PSObject.Properties.Value | Where-Object { $_ -like 'voice-wasm/*' })
+    foreach ($mapping in @(@('resources/compose-runtime','compose-runtime'),@('resources/map-bank','map-bank'),@('resources/voice-wasm','voice-wasm'),@('resources/voice-models','voice-models'))) {
         $sourceRoot = Join-Path $applicationRoot $mapping[0]
         foreach ($file in Get-ChildItem -LiteralPath $sourceRoot -File -Recurse) {
             if ($file.Name -eq '.gitignore') { continue }
+            if ($mapping[1] -eq 'voice-wasm' -and ('voice-wasm/' + $file.Name) -notin $voiceWasm) { continue }
+            if ($mapping[1] -eq 'voice-models' -and $file.Name -notmatch '(\.onnx(\.json)?|^README\.md)$') { continue }
             $relative = $file.FullName.Substring($sourceRoot.Length).TrimStart('\','/')
             $pairs += ,@($file.FullName, (Join-Path $mapping[1] $relative))
         }
@@ -58,7 +62,7 @@ try {
         if (-not (Test-Path -LiteralPath $installed) -or (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $installed -Algorithm SHA256).Hash) { throw "Installed resource mismatch: $($pair[1])" }
         $checks.resourcesVerified++
     }
-    $smokeArgs = @{ Executable=$main }
+    $smokeArgs = @{ Executable=$main; CheckVoices=$true }
     if ($PostmatchReplay) { $smokeArgs.PostmatchReplay=$PostmatchReplay; $smokeArgs.RequireMapBackground=$true }
     & (Join-Path $PSScriptRoot 'smoke-compose.ps1') @smokeArgs
     $checks.nativeSmoke = $true

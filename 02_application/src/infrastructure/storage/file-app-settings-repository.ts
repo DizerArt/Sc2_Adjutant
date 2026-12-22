@@ -27,6 +27,7 @@ export class FileAppSettingsRepository implements AppSettingsRepository {
       defaultRace: parsed.defaultRace,
       replayDirectory: parsed.replayDirectory,
       pollingIntervalMs: parsed.pollingIntervalMs,
+      autoSwitchToCurrentMatch: parsed.autoSwitchToCurrentMatch,
       externalSourcesEnabled: parsed.externalSourcesEnabled,
       externalSources: parsed.externalSources,
       overlayEnabled: parsed.overlayEnabled,

@@ -13,10 +13,9 @@ const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
 const MAX_REPLAY_BYTES: u64 = 64 * 1024 * 1024;
 
-/// Rust/Tauri canonical paths use Windows verbatim prefixes. Node 26 cannot
-/// resolve such a main-module argument (EISDIR at the drive root). Keep the
-/// validated executable/source paths intact; adapt only the module argument.
-pub(crate) fn node_entrypoint(path: &Path) -> PathBuf {
+/// File I/O keeps the canonical path. Node module resolution and the Windows
+/// Shell use ordinary drive/UNC names instead of Rust's verbatim spelling.
+pub(crate) fn standard_path(path: &Path) -> PathBuf {
     #[cfg(windows)]
     {
         use std::path::{Component, Prefix};
@@ -78,8 +77,10 @@ impl ReplayRunner {
         }
         let mut process = tokio::process::Command::new(&self.node);
         process
+            // The local parser has no use for credentials inherited by a desktop launch.
+            .env_remove("OPENAI_API_KEY")
             .arg("--max-old-space-size=384")
-            .arg(node_entrypoint(&self.helper))
+            .arg(standard_path(&self.helper))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -344,13 +345,13 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn node_entrypoint_preserves_unc_roots_and_does_not_rewrite_device_paths() {
+    fn standard_path_preserves_unc_roots_and_does_not_rewrite_device_paths() {
         assert_eq!(
-            node_entrypoint(Path::new(r"\\?\UNC\server\share\space dir\worker.mjs")),
+            standard_path(Path::new(r"\\?\UNC\server\share\space dir\worker.mjs")),
             PathBuf::from(r"\\server\share\space dir\worker.mjs")
         );
         assert_eq!(
-            node_entrypoint(Path::new(r"\\?\GLOBALROOT\Device\worker.mjs")),
+            standard_path(Path::new(r"\\?\GLOBALROOT\Device\worker.mjs")),
             PathBuf::from(r"\\?\GLOBALROOT\Device\worker.mjs")
         );
     }

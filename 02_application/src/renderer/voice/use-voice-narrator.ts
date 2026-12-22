@@ -1,153 +1,87 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { AppSettings } from "../../domain/entities/app-settings.js";
+import { normalizeVoiceSettings, speechLanguage, voiceForLanguage } from "../../domain/entities/voice-settings.js";
+import type { VoiceRuntimeStatus } from "../../domain/ports/voice-synthesis-port.js";
 import { createTranslator } from "../i18n.js";
-import type { VoiceSpeakEvent } from "../../shared/ipc/voice-contracts.js";
-import type {
-  VoiceRuntimeStatus,
-  VoiceSynthesisPort
-} from "../../domain/ports/voice-synthesis-port.js";
 import { VoiceAudioPlayer } from "./audio-player.js";
 import { PiperRuntime } from "./piper-runtime.js";
-import {
-  VoiceNarratorService,
-  type OpponentSpeechData
-} from "./voice-narrator-service.js";
+import { VoiceNarratorService } from "./voice-narrator-service.js";
 
 export type VoiceController = {
-  readonly narrator: VoiceNarratorService | null;
+  readonly narrator: VoiceNarratorService;
   readonly status: VoiceRuntimeStatus;
 };
 
-type Runtime = {
-  readonly audioContext: AudioContext;
-  readonly piper: PiperRuntime;
-  readonly player: VoiceAudioPlayer;
-  narrator: VoiceNarratorService;
-  activeTts: VoiceSynthesisPort;
-};
-
-let runtimeSingleton: Runtime | null = null;
-
-function ensureRuntime(getSettings: () => AppSettings | null): Runtime {
-  if (runtimeSingleton) {
-    return runtimeSingleton;
-  }
-  const AudioCtxCtor = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-  const audioContext = new AudioCtxCtor();
-  const piper = new PiperRuntime(audioContext, {
-    logger: (message) => console.log("[piper]", message)
-  });
-  const player = new VoiceAudioPlayer(audioContext);
-
-  const runtime: Runtime = {
-    audioContext,
-    piper,
-    player,
-    narrator: undefined as unknown as VoiceNarratorService,
-    activeTts: piper
-  };
-  runtime.narrator = new VoiceNarratorService({
-    tts: { synthesize: (req) => runtime.activeTts.synthesize(req), getStatus: () => runtime.activeTts.getStatus(), warmup: (id) => runtime.activeTts.warmup(id) },
-    player,
-    getSettings: () => {
-      const settings = getSettings();
-      if (!settings) {
-        throw new Error("Voice settings not available yet");
-      }
-      return settings.voice;
-    },
-    getUiLanguage: () => "en",
-    getTranslator: (language) => createTranslator(language)
-  });
-  runtimeSingleton = runtime;
-  return runtime;
-}
-
-/**
- * Subscribes the narrator to main-process `voice:speak` events. Returns a
- * controller with the narrator handle and current runtime status so callers
- * (e.g. the Voice Assistant settings tab) can trigger preview phrases and
- * show a Ready/Loading/Error indicator.
- */
 export function useVoiceNarrator(settings: AppSettings | null): VoiceController {
-  const narratorRef = useRef<VoiceNarratorService | null>(null);
-  const settingsRef = useRef<AppSettings | null>(settings);
-  const launchAnnouncedRef = useRef(false);
-  const voiceActive = Boolean(settings && settings.voice.enabled && settings.voice.provider !== "off");
-  settingsRef.current = settings;
+  const voice = useMemo(() => normalizeVoiceSettings(settings?.voice), [settings?.voice]);
+  const language = settings?.language ?? "en";
+  const current = useRef({ voice, language });
+  current.current = { voice, language };
+  const enabled = !!settings && voice.enabled && voice.provider !== "off";
+  const voiceId = voiceForLanguage(voice, speechLanguage(voice, language));
   const [status, setStatus] = useState<VoiceRuntimeStatus>({ kind: "idle" });
 
-  // Warm up runtime once settings become available AND the user has the voice
-  // assistant turned on.
-  useEffect(() => {
-    if (!settings || !voiceActive) {
-      return;
-    }
-    const runtime = ensureRuntime(() => settingsRef.current);
-    narratorRef.current = runtime.narrator;
-
-    const unsubscribeStatus = runtime.piper.onStatusChange(setStatus);
-
-    // Keep Piper failures visible in the Voice Assistant panel. Silent fallback
-    // would bypass the controlled priority/preemption queue.
-    void runtime.piper
-      .warmup(settings.voice.voiceEn)
-      .then(() => {
-        if (launchAnnouncedRef.current) {
-          return;
-        }
-        const current = settingsRef.current;
-        if (!current || !current.voice.enabled || current.voice.provider === "off") {
-          return;
-        }
-        launchAnnouncedRef.current = true;
-        void runtime.narrator.announceLaunch();
-      })
-      .catch((error: unknown) => {
-        console.error("[useVoiceNarrator] Piper warmup failed:", error);
-      });
-
-    return () => {
-      unsubscribeStatus();
-    };
-  }, [settings, voiceActive, settings?.voice.voiceEn]);
-
-  useEffect(() => {
-    if (!settings || !voiceActive) {
-      return;
-    }
-    if (!window.sc2Assistant?.onVoiceSpeak) {
-      return;
-    }
-    const runtime = ensureRuntime(() => settingsRef.current);
-    narratorRef.current = runtime.narrator;
-
-    const unsubscribe = window.sc2Assistant.onVoiceSpeak((event: VoiceSpeakEvent) => {
-      const narrator = narratorRef.current;
-      if (!narrator) {
-        return;
-      }
-      switch (event.kind) {
-        case "launch":
-          void narrator.announceLaunch();
-          break;
-        case "opponent":
-          void narrator.announceOpponentCard(event.data satisfies OpponentSpeechData);
-          break;
-      }
+  // Construction is cheap. Both the worker and the audio device stay off
+  // until narration is enabled or the user explicitly requests a preview.
+  const [runtime] = useState(() => {
+    const tts = new PiperRuntime();
+    const player = new VoiceAudioPlayer();
+    const narrator = new VoiceNarratorService({
+      tts, player,
+      getSettings: () => current.current.voice,
+      getUiLanguage: () => current.current.language,
+      getTranslator: createTranslator
     });
+    return { tts, player, narrator };
+  });
 
+  useEffect(() => {
+    const unsubscribe = runtime.tts.onStatusChange(setStatus);
     return () => {
       unsubscribe();
+      runtime.narrator.stopAll();
+      runtime.tts.release();
+      runtime.player.dispose();
     };
-  }, [settings, voiceActive]);
+  }, [runtime]);
 
+  const launched = useRef(false);
   useEffect(() => {
-    if (voiceActive) {
+    if (!settings) return;
+    const firstLaunch = !launched.current;
+    launched.current = true;
+    if (!enabled) {
+      runtime.narrator.stopAll();
+      runtime.tts.release();
       return;
     }
-    narratorRef.current?.stopAll();
-  }, [voiceActive]);
+    let cancelled = false;
+    void runtime.tts.warmup(voiceId).then(() => {
+      if (!cancelled && firstLaunch) void runtime.narrator.announceLaunch();
+    }).catch(() => { /* The voice panel shows the worker error. */ });
+    return () => {
+      cancelled = true;
+      runtime.narrator.stopAll();
+    };
+  }, [!!settings, enabled, voiceId, runtime]);
 
-  return { narrator: narratorRef.current, status };
+  useEffect(() => {
+    if (!enabled || !window.sc2Assistant?.onVoiceSpeak) return;
+    return window.sc2Assistant.onVoiceSpeak(event => {
+      switch (event.kind) {
+        case "launch": void runtime.narrator.announceLaunch(); break;
+        case "opponent": void runtime.narrator.announceOpponentCard(event.data); break;
+        case "match": void runtime.narrator.announceMatchSummary(event.data); break;
+      }
+    });
+  }, [enabled, runtime]);
+
+  // A test while announcements are off shouldn't keep a model resident.
+  useEffect(() => {
+    if (enabled || status.kind !== "ready") return;
+    const timer = window.setTimeout(() => runtime.tts.release(), 30000);
+    return () => window.clearTimeout(timer);
+  }, [runtime, enabled, status]);
+
+  return { narrator: runtime.narrator, status };
 }

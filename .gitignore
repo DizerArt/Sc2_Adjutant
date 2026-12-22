@@ -17,6 +17,10 @@ coverage/
 test-results/
 playwright-report/
 
+# Compose release credentials stay outside the workspace
+*.dpapi
+*.key
+
 # Environment
 .env
 .env.*
@@ -66,3 +70,5 @@ target/
 02_application/dist-compose/
 02_application/dist-obs/
 02_application/src-tauri/gen/
+# Local icons read from an installed copy of StarCraft II
+02_application/resources/sc2-icons-local/

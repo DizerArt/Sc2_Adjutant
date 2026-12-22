@@ -129,6 +129,14 @@ export function updateOpponentMatchResult(
   };
 }
 
+/** New notes belong to either the general profile or one race. Older
+ * general entries remain visible on the main race after a race note is added. */
+export function profileNotes(opponent: Opponent, race: Race) {
+  const scoped = race === "Unknown" ? [] : opponent.raceProfiles?.[race]?.notes ?? [];
+  const general = race === opponent.race || race === "Unknown" ? opponent.notes ?? [] : [];
+  return { scoped, general, visible: [...scoped, ...general] };
+}
+
 export function addOpponentNote(
   opponent: Opponent,
   note: string,
@@ -205,6 +213,23 @@ export function removeOpponentNote(
   };
 }
 
+/** A deliberately empty list is significant. Only fall back to unscoped
+ * tags from older records for the race that was active on that record. */
+export function strategyTagsForRace(opponent: Opponent, race: Race): readonly string[] {
+  return opponent.raceProfiles?.[race]?.strategyTags ??
+    (race === opponent.race ? opponent.strategyTags : []);
+}
+
+function preserveLegacyTags(opponent: Opponent, target: Race, now: string) {
+  const previous = opponent.raceProfiles?.[opponent.race];
+  if (target === opponent.race || previous?.strategyTags || !opponent.strategyTags.length) {
+    return opponent.raceProfiles;
+  }
+  return upsertRaceProfile(opponent.raceProfiles, opponent.race, {
+    ...previous, strategyTags: opponent.strategyTags, updatedAt: now,
+  });
+}
+
 export function updateOpponentProfile(
   opponent: Opponent,
   input: UpdateOpponentProfileInput,
@@ -220,10 +245,10 @@ export function updateOpponentProfile(
   const nextLeague = hasOwn(input, "league")
     ? normalizeOptionalString(input.league)
     : opponent.league;
-  const nextTags =
-    hasOwn(input, "strategyTags") && input.strategyTags
-      ? normalizeStrategyTags(input.strategyTags)
-      : opponent.strategyTags;
+  const profiles = preserveLegacyTags(opponent, targetRace, now);
+  const nextTags = hasOwn(input, "strategyTags") && input.strategyTags
+    ? normalizeStrategyTags(input.strategyTags)
+    : strategyTagsForRace(opponent, targetRace);
   const nextConfidence = hasOwn(input, "confidenceScore")
     ? normalizeConfidence(input.confidenceScore)
     : opponent.confidenceScore;
@@ -244,7 +269,7 @@ export function updateOpponentProfile(
       : opponent.nickname,
     race: targetRace,
     raceProfiles: shouldUpdateRaceProfile
-      ? upsertRaceProfile(opponent.raceProfiles, targetRace, {
+      ? upsertRaceProfile(profiles, targetRace, {
           mmrAtLastMatch: nextMmr,
           league: nextLeague,
           strategyTags: nextTags,
@@ -326,20 +351,20 @@ export function enrichOpponentFromCandidate(
   const hasObservedRace =
     Boolean(targetRace) && race !== "Unknown" && race !== "Random";
 
+  const activeRace = hasObservedRace || opponent.race === "Unknown" || race === "Random"
+    ? race : opponent.race;
   return {
     ...opponent,
     nickname: nextNickname,
     revealedNickname: nextRevealedNickname,
-    race:
-      hasObservedRace || opponent.race === "Unknown" || race === "Random"
-        ? race
-        : opponent.race,
-    raceProfiles: upsertRaceProfile(opponent.raceProfiles, race, {
+    race: activeRace,
+    strategyTags: strategyTagsForRace(opponent, activeRace),
+    raceProfiles: upsertRaceProfile(preserveLegacyTags(opponent, activeRace, now), race, {
       mmrAtLastMatch: candidate.mmr ?? localMmr,
       league: candidate.league ?? localLeague,
       totalGamesAtLastMatch:
         sourceTotalGames(candidate) ?? localRaceProfile?.totalGamesAtLastMatch,
-      strategyTags: localRaceProfile?.strategyTags ?? [],
+      strategyTags: strategyTagsForRace(opponent, race),
       notes: localRaceProfile?.notes ?? [],
       confidenceScore: candidate.confidenceScore,
       updatedAt: now,

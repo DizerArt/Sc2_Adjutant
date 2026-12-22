@@ -16,6 +16,8 @@ function copyPackage(name, seen = new Set()) {
 }
 
 async function main() {
+  const runtimeLock = JSON.parse(fs.readFileSync(path.join(root, 'resources/compose-runtime.lock.json'), 'utf8'));
+  if (process.version !== runtimeLock.nodeVersion) throw new Error(`Compose requires Node ${runtimeLock.nodeVersion}; found ${process.version}. On Windows, use Start-Compose.cmd with the local toolchain.`);
   require('./verify-map-bank.cjs').verify();
   fs.mkdirSync(output, { recursive: true });
   await build({
@@ -26,8 +28,6 @@ async function main() {
   });
   copyPackage('@replaysremastered/sc2readerjs');
   fs.copyFileSync(process.execPath, path.join(output, process.platform === 'win32' ? 'node.exe' : 'node'));
-  const runtimeLock = JSON.parse(fs.readFileSync(path.join(root, 'resources/compose-runtime.lock.json'), 'utf8'));
-  if (process.version !== runtimeLock.nodeVersion) throw new Error(`Compose packaging requires Node ${runtimeLock.nodeVersion}; found ${process.version}`);
   const nodeLicense = path.join(root, 'resources/compose-node-LICENSE.txt');
   const licenseHash = createHash('sha256').update(fs.readFileSync(nodeLicense)).digest('hex');
   if (licenseHash !== runtimeLock.licenseSha256) throw new Error('Bundled Node license checksum differs from the runtime lock');

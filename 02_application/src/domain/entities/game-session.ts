@@ -96,10 +96,10 @@ function toGameSessionPlayer(player: unknown): GameSessionPlayer | null {
 
 function extractPlayerRace(player: Record<string, unknown>): Race {
   return firstKnownRace(
-    player.race,
-    player.playedRace,
     player.actualRace,
     player.raceActual,
+    player.playedRace,
+    player.race,
     player.selectedRace,
     player.raceSelected,
     player.type

@@ -38,7 +38,7 @@ export class WebSpeechFallbackAdapter implements VoiceSynthesisPort {
     // accumulate utterances on repeated calls.
     this.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(request.text);
-    utterance.lang = request.language === "ru" ? "ru-RU" : "en-US";
+    utterance.lang = { en: "en-US", ru: "ru-RU", de: "de-DE" }[request.language];
     utterance.rate = clamp(request.speakingRate, 0.5, 2);
     const voice = pickSystemVoice(this.speechSynthesis, utterance.lang);
     if (voice) {

@@ -7,7 +7,7 @@
   --race-grid: rgba(121, 207, 255, 0.05);
 
   display: grid;
-  grid-template-columns: 314px minmax(0, 1fr);
+  grid-template-columns: clamp(172px, 37cqw, min(43vh, 550px)) minmax(0, 1fr);
   gap: 10px;
   height: 100%;
   min-height: 0;
@@ -5717,47 +5717,8 @@
   height: 10px;
 }
 
-@media (max-width: 760px) {
-  .race-profile {
-    grid-template-columns: 1fr;
-  }
-
-  .race-profile-left {
-    grid-template-columns: auto minmax(120px, 1fr) auto;
-    align-items: center;
-  }
-
-  .race-stage {
-    height: 110px;
-  }
-
-  .profile-stat-cards,
-  .profile-meta {
-    grid-template-columns: 1fr 1fr;
-  }
-}
-
-@media (max-width: 620px) {
-  .profile-stat-cards,
-  .profile-meta,
-  .race-profile .bar-row {
-    grid-template-columns: 1fr;
-  }
-
-  .race-tabs {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-
-  .race-tab {
-    width: auto;
-  }
-}
 
 .profile-notes-button {
-  position: absolute;
-  top: 72px;
-  right: 18px;
-  z-index: 2;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -5808,19 +5769,8 @@
   letter-spacing: 0;
 }
 
-@media (max-width: 760px) {
-  .profile-notes-button {
-    position: static;
-    justify-self: start;
-    width: max-content;
-  }
-}
 
 .profile-history-button {
-  position: absolute;
-  top: 114px;
-  right: 18px;
-  z-index: 2;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -6036,17 +5986,4 @@
 .profile-history-popover footer button:disabled {
   cursor: not-allowed;
   opacity: 0.35;
-}
-
-@media (max-width: 760px) {
-  .profile-history-button {
-    position: static;
-    justify-self: start;
-    width: max-content;
-  }
-
-  .profile-history-popover {
-    position: static;
-    width: 100%;
-  }
 }

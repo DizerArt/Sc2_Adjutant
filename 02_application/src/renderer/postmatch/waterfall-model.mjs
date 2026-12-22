@@ -25,7 +25,7 @@ export function resourceTotals(payload,elapsed){
 }
 
 export function fountainAngle(showId,eventId,team){
-  // Stable within a show (OBS and preview agree); repeat gets a fresh show ID.
+  // Use a stable seed for each replay timeline.
   let hash=2166136261;
   for(const c of String(showId)+':'+team+':'+eventId)hash=Math.imul(hash^c.charCodeAt(0),16777619);
   hash=Math.imul(hash^(hash>>>16),0x7feb352d);

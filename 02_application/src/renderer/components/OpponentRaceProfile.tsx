@@ -1,3 +1,8 @@
+import type { AppLanguage } from "../../domain/entities/app-settings.js";
+import type { ApplyTags } from "../../shared/ipc/strategy-tags.js";
+import { uiText } from "../messages.js";
+import { styleAxes, styleId, styleLabel } from "./style-tags.js";
+import { ReplayTagPicker } from "./ReplayTagPicker.js";
 import {
   type ChangeEvent,
   type FormEvent,
@@ -10,6 +15,8 @@ import {
   MAX_OPPONENT_STRATEGY_TAG_LENGTH,
   MAX_OPPONENT_STRATEGY_TAGS,
   OPPONENT_MARKERS,
+  profileNotes,
+  strategyTagsForRace,
   type Opponent,
   type OpponentMarker,
 } from "../../domain/entities/opponent.js";
@@ -28,6 +35,9 @@ const RACE_PORTRAITS: Partial<Record<RaceTheme, string>> = {
 };
 
 const AGGRESSION_TAG_PATTERNS = [
+  "angriff", "früher druck", "frueher druck", "aggressiv", "druck", "frühpush",
+  "überfall", "angreifer", "kanonenrush", "schneller push", "frühe attacke",
+  "vorstoß", "vorstoss", "belagerung", "ein-basen", "zweibasen", "offensiv",
   "rush",
   "all-in",
   "all in",
@@ -236,6 +246,9 @@ const AGGRESSION_TAG_PATTERNS = [
   "пулл рабочих",
 ];
 const ECONOMY_TAG_PATTERNS = [
+  "makro", "wirtschaft", "ökonomie", "oekonomie", "gierig", "ausbau",
+  "arbeiter", "frühe exe", "schnelle exe", "dritte", "basis", "basen", "expansion",
+  "verteidigung", "defensiv", "ausbreitung", "ressourcen", "einbunkern",
   "macro",
   "turtle",
   "eco",
@@ -410,6 +423,9 @@ const ECONOMY_TAG_PATTERNS = [
   "макромонстр",
 ];
 const UNPREDICTABLE_TAG_PATTERNS = [
+  "überrasch", "ueberrasch", "versteck", "getarnt", "tarnung", "tarnfeld",
+  "wechsel", "ungewöhnlich", "unkonventionell", "unberechenbar", "täuschung",
+  "hinterhalt", "verrückt", "versteckt", "trickreich", "heimlich", "hinterlist",
   "mix",
   "switch",
   "tech",
@@ -605,6 +621,8 @@ export type RaceTheme = "terran" | "zerg" | "protoss" | "random";
 export type OpponentRaceProfileProps = {
   readonly opponent: Opponent;
   readonly latestMatch: MatchHistoryItem | undefined;
+  readonly liveRace?: Race;
+  readonly liveMmr?: number;
   readonly matches: readonly MatchHistoryItem[];
   readonly onAddInfoClick: (race: Race) => void;
   readonly onHistoryMatchSelect: (item: MatchHistoryItem) => void | Promise<void>;
@@ -620,6 +638,8 @@ export type OpponentRaceProfileProps = {
     readonly strategyTags: readonly string[];
     readonly notes: readonly string[];
   }) => void | Promise<void>;
+  readonly onApplyTags?: ApplyTags;
+  readonly locale?: AppLanguage;
   readonly onStrategyTagAdd: (
     race: Race,
     currentTags: readonly string[],
@@ -671,19 +691,23 @@ const OPPONENT_MARKER_SYMBOLS: Record<OpponentMarker, string> = {
 export function OpponentRaceProfile({
   opponent,
   latestMatch,
+  liveRace,
+  liveMmr,
   matches,
   onAddInfoClick,
   onHistoryMatchSelect,
   onMarkerToggle,
   onOpenNotesClick,
   onPreviewVoiceClick,
+  onApplyTags,
+  locale = "en",
   onStrategyTagAdd,
   onStrategyTagRemove,
   t = createTranslator("en"),
 }: OpponentRaceProfileProps) {
-  const initialRace = visibleRace(
-    latestMatch?.match.opponentRace ?? opponent.race,
-  );
+  const tagApi = globalThis.window?.sc2Assistant?.strategy;
+  const initialRace = liveRace ?? latestMatch?.match.opponentRace ?? opponent.race;
+  const raceTabs: readonly Race[] = initialRace === "Unknown" ? [...RACE_TABS, "Unknown"] : RACE_TABS;
   const [selectedRace, setSelectedRace] = useState<Race>(initialRace);
 
   useEffect(() => {
@@ -698,15 +722,14 @@ export function OpponentRaceProfile({
     () => opponentMatches(opponent, matches),
     [matches, opponent],
   );
-  const visibleProfile = visibleRaceProfile(opponent, selectedRace, raceStats);
+  const savedProfile = visibleRaceProfile(opponent, selectedRace, raceStats);
+  const visibleProfile = liveRace === selectedRace && liveMmr !== undefined
+    ? { ...savedProfile, mmrAtLastMatch: liveMmr } : savedProfile;
   const theme = raceThemeFor(selectedRace);
   const playstyle = playstyleFromTags(visibleProfile.strategyTags);
   const winRate = winRateFor(raceStats, t);
-  const mmrLabel = formatMmr(visibleProfile.mmrAtLastMatch, t);
-  const totalGamesLabel = formatTotalGames(
-    visibleProfile.totalGamesAtLastMatch,
-    t,
-  );
+  const mmrLabel = profileNumber(visibleProfile.mmrAtLastMatch, t, locale);
+  const totalGamesLabel = profileNumber(visibleProfile.totalGamesAtLastMatch, t, locale);
   const visibleTags = visibleProfile.strategyTags.slice(
     0,
     MAX_OPPONENT_STRATEGY_TAGS,
@@ -804,15 +827,15 @@ export function OpponentRaceProfile({
       <aside className="race-profile-left">
         <header className="panel-title">{t("profile.race")}</header>
         <div className="race-stage-meta" aria-hidden="true">
-          <span>{databaseLabel(selectedRace)}</span>
+          <span>{t("game.base")}</span>
           <span>//ID: {opponentDatabaseId(opponent.id)}</span>
           <span>
-            //STATUS: {raceStats.encounters > 0 ? "ACTIVE" : "STANDBY"}
+            //{t("game.status")} · {t(raceStats.encounters > 0 ? "game.active" : "game.standby")}
           </span>
         </div>
         <div className="race-stage">
           <div className="race-stage-frame" aria-hidden="true" />
-          {RACE_PORTRAITS[theme] ? (
+          {selectedRace !== "Unknown" && RACE_PORTRAITS[theme] ? (
             <img
               className="race-stage-portrait"
               src={RACE_PORTRAITS[theme]}
@@ -828,7 +851,7 @@ export function OpponentRaceProfile({
         </div>
         <footer className="race-label">
           <span className="race-label-glyph" aria-hidden="true" />
-          <span className="race-label-text">{selectedRace}</span>
+          <span className="race-label-text">{t(`game.${selectedRace}`)}</span>
           <span className="race-label-glyph" aria-hidden="true" />
         </footer>
       </aside>
@@ -902,8 +925,10 @@ export function OpponentRaceProfile({
             role="tablist"
             aria-label={t("profile.opponentAria")}
           >
-            {RACE_TABS.map((race) => (
+            {raceTabs.map((race) => (
               <button
+                aria-label={t(`game.${race}`)}
+                title={t(`game.${race}`)}
                 aria-selected={race === selectedRace}
                 className="race-tab"
                 data-active={race === selectedRace ? "true" : "false"}
@@ -912,7 +937,7 @@ export function OpponentRaceProfile({
                 role="tab"
                 type="button"
               >
-                {race.slice(0, 1)}
+                {race === "Unknown" ? "?" : race.slice(0, 1)}
               </button>
             ))}
           </div>
@@ -922,6 +947,28 @@ export function OpponentRaceProfile({
               <strong>{opponent.battleTag}</strong>
             </p>
           ) : null}
+          <div className="profile-shortcuts">
+            <button
+              className="profile-notes-button"
+              onClick={() => onOpenNotesClick(selectedRace)}
+              type="button"
+            >
+              <span>{t("profile.notes")}</span>
+              {visibleProfile.notes.length > 0 ? (
+                <strong>{visibleProfile.notes.length}</strong>
+              ) : null}
+            </button>
+            <button
+              className="profile-history-button"
+              aria-expanded={isHistoryOpen}
+              data-active={isHistoryOpen ? "true" : "false"}
+              onClick={() => setIsHistoryOpen((current) => !current)}
+              type="button"
+            >
+              <span>{t("profile.matchHistory")}</span>
+              <strong>{opponentHistory.length}</strong>
+            </button>
+          </div>
           <p className="identity-mmr">
             <span
               className="identity-icon"
@@ -947,25 +994,6 @@ export function OpponentRaceProfile({
           </p>
         </div>
 
-        <button
-          className="profile-notes-button"
-          onClick={() => onOpenNotesClick(selectedRace)}
-          type="button"
-        >
-          <span>{t("profile.notes")}</span>
-          {visibleProfile.notes.length > 0 ? (
-            <strong>{visibleProfile.notes.length}</strong>
-          ) : null}
-        </button>
-        <button
-          className="profile-history-button"
-          data-active={isHistoryOpen ? "true" : "false"}
-          onClick={() => setIsHistoryOpen((current) => !current)}
-          type="button"
-        >
-          <span>{t("profile.matchHistory")}</span>
-          <strong>{opponentHistory.length}</strong>
-        </button>
         {isHistoryOpen ? (
           <section className="profile-history-popover">
             <header>
@@ -985,7 +1013,7 @@ export function OpponentRaceProfile({
                         {item.match.opponentRace.slice(0, 1)}
                       </span>
                       <div>
-                        <strong>{matchResultLabel(item.match.result)}</strong>
+                        <strong>{t(`game.${item.match.result}`).toUpperCase()}</strong>
                         <small>
                           {formatHistoryDate(item.match.playedAt)}
                           {" / "}
@@ -1102,6 +1130,10 @@ export function OpponentRaceProfile({
             <span className="tag-limit-counter">
               {visibleProfile.strategyTags.length}/{MAX_OPPONENT_STRATEGY_TAGS}
             </span>
+            {onApplyTags && tagApi && <ReplayTagPicker
+              key={opponent.id + selectedRace} api={tagApi} locale={locale}
+              matches={opponentHistory} opponent={opponent} race={selectedRace}
+              saved={visibleProfile.strategyTags} onApply={onApplyTags} />}
           </div>
           {visibleProfile.strategyTags.length > 0 || (isAddingTag && canAddTag) ? (
             <ul className="tags-row" role="list">
@@ -1110,11 +1142,11 @@ export function OpponentRaceProfile({
                   className="tag-chip"
                   data-race={theme}
                   key={`${tag}-${index}`}
-                  title={tag}
+                  title={styleLabel(tag, locale)}
                 >
-                  <span>{formatTagLabel(tag)}</span>
+                  <span>{formatTagLabel(styleLabel(tag, locale))}</span>
                   <button
-                    aria-label={`Remove ${tag}`}
+                    aria-label={uiText(locale, "tagRemove") + " " + styleLabel(tag, locale)}
                     disabled={isSavingTag}
                     onClick={() => void removeStrategyTag(index)}
                     type="button"
@@ -1208,13 +1240,14 @@ function visibleRaceProfile(
   stats: RaceStats,
 ): VisibleRaceProfile {
   const raceProfile = opponent.raceProfiles?.[race];
+  const notes = profileNotes(opponent, race).visible;
   if (raceProfile) {
     return {
       mmrAtLastMatch: raceProfile.mmrAtLastMatch,
       league: raceProfile.league,
       totalGamesAtLastMatch: raceProfile.totalGamesAtLastMatch,
-      strategyTags: raceProfile.strategyTags ?? [],
-      notes: raceProfile.notes ?? (race === opponent.race ? opponent.notes : []),
+      strategyTags: strategyTagsForRace(opponent, race),
+      notes,
       confidenceScore: raceProfile.confidenceScore,
     };
   }
@@ -1224,19 +1257,15 @@ function visibleRaceProfile(
       mmrAtLastMatch: opponent.mmrAtLastMatch,
       league: opponent.league,
       strategyTags: opponent.strategyTags,
-      notes: opponent.notes,
+      notes,
       confidenceScore: opponent.confidenceScore,
     };
   }
 
   return {
-    strategyTags: [],
-    notes: [],
+    strategyTags: strategyTagsForRace(opponent, race),
+    notes,
   };
-}
-
-function visibleRace(race: Race): Race {
-  return race === "Unknown" ? "Random" : race;
 }
 
 function PlaystyleBar({
@@ -1257,7 +1286,7 @@ function PlaystyleBar({
       <span className="bar-label">{label}</span>
       <div
         className="progress-track"
-        aria-label={`${label} ${Math.round(value * 100)} percent`}
+        aria-label={`${label} ${Math.round(value * 100)} %`}
       >
         <span
           className={`progress-fill ${variant}`}
@@ -1293,13 +1322,19 @@ export function playstyleFromTags(
     return { aggression: 0, economy: 0, unpredictable: 0 };
   }
 
-  const normalizedTags = strategyTags.map((tag) => tag.toLowerCase());
-  const aggressionHits = countMatches(normalizedTags, AGGRESSION_TAG_PATTERNS);
-  const economyHits = countMatches(normalizedTags, ECONOMY_TAG_PATTERNS);
-  const unpredictableHits = countMatches(
-    normalizedTags,
-    UNPREDICTABLE_TAG_PATTERNS,
-  );
+  const known = new Set<string>();
+  const manual = new Set<string>();
+  for (const tag of strategyTags) {
+    const id = styleId(tag);
+    if (id) known.add(id);
+    else manual.add(tag.toLowerCase().trim());
+  }
+  const scores = Array.from(known, id => styleAxes(id) ?? "");
+  const hits = (axis: string, patterns: readonly string[]) =>
+    scores.filter(axes => axes.includes(axis)).length + countMatches([...manual], patterns);
+  const aggressionHits = hits("A", AGGRESSION_TAG_PATTERNS);
+  const economyHits = hits("E", ECONOMY_TAG_PATTERNS);
+  const unpredictableHits = hits("U", UNPREDICTABLE_TAG_PATTERNS);
   const recognizedHits = aggressionHits + economyHits + unpredictableHits;
 
   if (recognizedHits === 0) {
@@ -1331,14 +1366,13 @@ function countMatches(
   patterns: readonly string[],
 ): number {
   const compactPatterns = patterns.map(compactPlaystylePattern);
-
-  return tags.reduce(
-    (count, tag) =>
-      compactPatterns.some((pattern) => tag.includes(pattern))
-        ? count + 1
-        : count,
-    0,
-  );
+  return tags.filter(tag => {
+    // Match short build abbreviations as words. For example, "fe" (fast
+    // expand) must not give an economy point to "Offensive" or "Angriffe".
+    const words = tag.split(/[^\p{L}\p{N}]+/u);
+    return compactPatterns.some(pattern => pattern.length <= 2
+      ? words.includes(pattern) : tag.includes(pattern));
+  }).length;
 }
 
 function compactPlaystylePattern(pattern: string): string {
@@ -1388,16 +1422,6 @@ function opponentMatches(
     );
 }
 
-function matchResultLabel(result: MatchHistoryItem["match"]["result"]): string {
-  if (result === "win") {
-    return "WIN";
-  }
-  if (result === "loss") {
-    return "LOSS";
-  }
-  return "UNK";
-}
-
 function formatHistoryDate(playedAt: string): string {
   const date = new Date(playedAt);
   if (Number.isNaN(date.getTime())) {
@@ -1434,19 +1458,13 @@ function formatConfidence(
   return `${Math.round(confidenceScore * 100)}%`;
 }
 
-function formatMmr(value: number | undefined, t: Translator): string {
+function profileNumber(value: number | undefined, t: Translator, locale: AppLanguage): string {
   if (typeof value !== "number") return t("profile.unknown");
-  return value.toLocaleString("en-US");
-}
-
-function formatTotalGames(value: number | undefined, t: Translator): string {
-  if (typeof value !== "number") return t("profile.unknown");
-  return value.toLocaleString("en-US");
+  return value.toLocaleString(uiText(locale, "numberLocale"));
 }
 
 function formatTagLabel(tag: string): string {
-  const normalized = tag.trim().slice(0, MAX_OPPONENT_STRATEGY_TAG_LENGTH);
-  return normalized.toUpperCase();
+  return tag.trim().toUpperCase();
 }
 
 function fitTagDraftToInput(value: string, input: HTMLInputElement): string {
@@ -1502,9 +1520,6 @@ function lastMatchLabel(playedAt: string | undefined, t: Translator): string {
   return playedAt.slice(0, 10);
 }
 
-function databaseLabel(race: Race): string {
-  return `${race.toUpperCase()} MULTI-PLY DATABASE`;
-}
 
 function opponentDatabaseId(opponentId: string): string {
   // Build a stable, short alphanumeric tag from the opponent id, mimicking the

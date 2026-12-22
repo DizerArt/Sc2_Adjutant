@@ -1,30 +1,23 @@
 //! Desktop adapter. The core store/runtime do not depend on Tauri.
-use crate::{
-    obs_config::{self, ObsConfig},
-    replay::ReplayRunner,
-    runtime::Runtime,
-    smart_overlay,
-    storage::Store,
-    widget_server::ObsServer,
-};
+use crate::{replay::ReplayRunner, runtime::Runtime, storage::Store};
 use serde_json::{Value, json};
 use std::{
     path::{Component, Path, PathBuf},
     sync::{Arc, Mutex},
 };
-use tauri::{
-    Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder,
-};
+use tauri::{Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 struct Desktop {
     store: Arc<Store>,
     runtime: Runtime,
     resources: PathBuf,
-    compact: Mutex<Option<(PhysicalPosition<i32>, PhysicalSize<u32>)>>,
+    compact: Mutex<Option<crate::window_mode::RestoreBounds>>,
     smoke_report: Option<PathBuf>,
-    obs_server: Option<ObsServer>,
-    obs_error: Option<String>,
+    offline: bool,
+    coach_gate: tokio::sync::Mutex<()>,
+    update_gate: tokio::sync::Mutex<()>,
+    feedback_gate: tokio::sync::Mutex<()>,
+    feedback_replay: Arc<crate::feedback::ReplaySlot>,
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -45,7 +38,7 @@ fn smoke_replay_error(error: String, replay: &Path, resources: &Path) -> String 
     for original in [replay, resources] {
         for path in [
             original.to_path_buf(),
-            crate::replay::node_entrypoint(original),
+            crate::replay::standard_path(original),
         ] {
             let value = path.to_string_lossy();
             for spelling in [
@@ -69,154 +62,29 @@ fn smoke_replay_error(error: String, replay: &Path, resources: &Path) -> String 
         .collect()
 }
 
-/// Isolated native verification only: the URL is derived from our listener, never renderer input.
-async fn smoke_obs_http_check(desktop: &Desktop, window: &WebviewWindow) -> Result<Value, String> {
-    if desktop.smoke_report.is_none() {
-        return Err("Smoke reporting is disabled".into());
-    }
-    let info = obs_info(desktop)?;
-    if info["running"] != true {
-        return Err("The isolated OBS server is not running".into());
-    }
-    let source =
-        url::Url::parse(info["url"].as_str().ok_or("OBS source URL is missing")?).map_err(err)?;
-    if source.scheme() != "http" || source.host_str() != Some("127.0.0.1") {
-        return Err("Smoke only permits the owned IPv4 loopback source".into());
-    }
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(3))
-        .build()
-        .map_err(err)?;
-    let health_url = source.join("/api/overlay/health").map_err(err)?;
-    let health: Value =
-        serde_json::from_slice(&smoke_get(&client, health_url.as_str(), 65536).await?)
-            .map_err(err)?;
-    if health["application"] != "sc2-adjutant-compose-obs" || health["schemaVersion"] != 1 {
-        return Err("Unexpected OBS health identity".into());
-    }
-    let state_url = source.join("/api/overlay/state").map_err(err)?;
-    let public_state: Value =
-        serde_json::from_slice(&smoke_get(&client, state_url.as_str(), 65536).await?)
-            .map_err(err)?;
-    if public_state["schemaVersion"] != 1
-        || public_state["enabled"] != true
-        || public_state["active"] != false
-        || public_state["width"] != 2560
-        || public_state["height"] != 1440
-        || public_state["position"] != "bottom-3"
-    {
-        return Err("OBS public state does not match isolated settings".into());
-    }
-    let fields = public_state
-        .as_object()
-        .ok_or("OBS state must be an object")?;
-    if fields.keys().any(|key| {
-        ![
-            "schemaVersion",
-            "generatedAt",
-            "enabled",
-            "active",
-            "width",
-            "height",
-            "position",
-            "language",
-            "smart",
-        ]
-        .contains(&key.as_str())
-    }) {
-        return Err("Inactive OBS state exposed unexpected private fields".into());
-    }
-    let html = String::from_utf8(smoke_get(&client, source.as_str(), 2 * 1024 * 1024).await?)
-        .map_err(err)?;
-    if !html.to_lowercase().contains("<!doctype html>") {
-        return Err("OBS HTML page was not served".into());
-    }
-    let pattern = regex::Regex::new(r#"<script[^>]*src="([^"]+)""#).unwrap();
-    let module = pattern
-        .captures(&html)
-        .and_then(|c| c.get(1))
-        .ok_or("OBS page has no built script module")?
-        .as_str();
-    let module_url = source.join(module).map_err(err)?;
-    if module_url.origin() != source.origin() || !module_url.path().starts_with("/widgets/assets/")
-    {
-        return Err("OBS module escaped the owned static asset boundary".into());
-    }
-    let module_bytes = smoke_get(&client, module_url.as_str(), 2 * 1024 * 1024).await?;
-    if module_bytes.is_empty() {
-        return Err("OBS script module was empty".into());
-    }
-    Ok(
-        json!({"httpChecked":true,"htmlChecked":true,"assetChecked":true,"privateFieldsExcluded":true,
-        "inactiveWithoutSc2":true,"port":source.port(),"mainWindowHidden":!window.is_visible().map_err(err)?}),
-    )
+struct TrayLabels {
+    show: tauri::menu::MenuItem<tauri::Wry>,
+    quit: tauri::menu::MenuItem<tauri::Wry>,
 }
 
-async fn smoke_get(
-    client: &reqwest::Client,
-    url: &str,
-    max_bytes: usize,
-) -> Result<Vec<u8>, String> {
-    let mut response = client.get(url).send().await.map_err(err)?;
-    if response.status() != reqwest::StatusCode::OK {
-        return Err(format!("Isolated OBS HTTP returned {}", response.status()));
+fn tray_text(language: &Value) -> (&'static str, &'static str) {
+    if language == "de" {
+        ("SC2 Adjutant öffnen", "Beenden")
+    } else if language == "ru" {
+        ("Открыть SC2 Adjutant", "Выход")
+    } else {
+        ("Open SC2 Adjutant", "Quit")
     }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(err)? {
-        if bytes.len().saturating_add(chunk.len()) > max_bytes {
-            return Err("Isolated OBS response exceeded its limit".into());
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(bytes)
 }
 
-fn obs_info(desktop: &Desktop) -> Result<Value, String> {
-    let config = ObsConfig::from_settings(&desktop.store.settings()?)?;
-    let mut info = serde_json::to_value(config).map_err(err)?;
-    info["running"] = json!(false);
-    if let Some(server) = &desktop.obs_server {
-        let server_info = server.info();
-        if server_info["status"] == "running" {
-            info["running"] = json!(true);
-            info["url"] = server_info["url"].clone();
-        } else {
-            info["error"] = json!("Local OBS source has stopped; restart the application");
-        }
-    }
-    if let Some(error) = &desktop.obs_error {
-        info["error"] = json!(error);
-    }
-    Ok(info)
-}
-
-fn open_obs_preview(desktop: &Desktop) -> Result<Value, String> {
-    let info = obs_info(desktop)?;
-    let url =
-        url::Url::parse(info["url"].as_str().ok_or("OBS server is unavailable")?).map_err(err)?;
-    if url.scheme() != "http" || url.host_str() != Some("127.0.0.1") || url.path() != "/widgets/" {
-        return Err("Invalid local OBS preview URL".into());
-    }
-    let mut process = std::process::Command::new("rundll32.exe");
-    process.arg("url.dll,FileProtocolHandler").arg(url.as_str());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        process.creation_flags(0x08000000);
-    }
-    process.spawn().map_err(err)?;
-    Ok(Value::Null)
-}
-
-fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
+fn setup_tray(app: &tauri::App, language: &Value) -> tauri::Result<()> {
     use tauri::{
         menu::{Menu, MenuItem},
         tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     };
-    let show = MenuItem::with_id(app, "show", "Открыть SC2 Adjutant", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
+    let (open_text, quit_text) = tray_text(language);
+    let show = MenuItem::with_id(app, "show", open_text, true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", quit_text, true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &quit])?;
     let mut tray = TrayIconBuilder::with_id("compose-main")
         .tooltip("SC2 Adjutant Compose")
@@ -250,6 +118,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
         tray = tray.icon(icon.clone());
     }
     tray.build(app)?;
+    app.manage(TrayLabels { show, quit });
     Ok(())
 }
 
@@ -372,16 +241,12 @@ fn position_overlay(window: &WebviewWindow, settings: &Value) -> Result<(), Stri
         .map_err(err)
 }
 
-fn open_explorer(path: &Path, select: bool) -> Result<Value, String> {
+fn open_explorer(path: &Path) -> Result<Value, String> {
     if !path.exists() {
         return Err("The selected path is unavailable".into());
     }
     let mut command = std::process::Command::new("explorer.exe");
-    if select {
-        command.arg(format!("/select,{}", path.display()));
-    } else {
-        command.arg(path);
-    }
+    command.arg(crate::replay::standard_path(path));
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -389,6 +254,50 @@ fn open_explorer(path: &Path, select: bool) -> Result<Value, String> {
     }
     command.spawn().map_err(err)?;
     Ok(Value::Null)
+}
+
+#[tauri::command]
+async fn analysis_map(
+    window: WebviewWindow,
+    state: tauri::State<'_, Desktop>,
+    hash: String,
+) -> Result<tauri::ipc::Response, String> {
+    if window.label() != "main" {
+        return Err("unavailable".into());
+    }
+    let root = state.store.root().to_path_buf();
+    let bank = state.resources.join("map-bank");
+    tokio::task::spawn_blocking(move || {
+        crate::map_background::image(&root, &hash)
+            .or_else(|_| crate::map_background::preview(&bank, &hash))
+    })
+    .await
+    .map_err(err)?
+    .map(tauri::ipc::Response::new)
+}
+
+#[tauri::command]
+async fn analysis_positions(
+    window: WebviewWindow,
+    state: tauri::State<'_, Desktop>,
+    id: String,
+) -> Result<tauri::ipc::Response, String> {
+    if window.label() != "main" {
+        return Err("unavailable".into());
+    }
+    #[cfg(windows)]
+    {
+        let runtime = state.runtime.clone();
+        tokio::task::spawn_blocking(move || runtime.position_data(&id))
+            .await
+            .map_err(|_| "position_cache")?
+            .map(tauri::ipc::Response::new)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (state, id);
+        Err("unavailable".into())
+    }
 }
 
 #[tauri::command]
@@ -412,65 +321,275 @@ async fn dispatch(
     {
         return Err("This command is only available in the main window".into());
     }
+    // Consume sensitive payloads before dispatching or cloning general requests.
+    match command.as_str() {
+        "feedbackStatus" => return Ok(json!(crate::feedback::status(state.offline))),
+        "discardFeedbackReplay" => {
+            let ticket = payload.as_str().ok_or("feedback_replay")?;
+            state.feedback_replay.clear(ticket);
+            return Ok(Value::Null);
+        }
+        "chooseFeedbackReplay" => {
+            if crate::feedback::status(state.offline) != "enabled" {
+                return Err("feedback_offline".into());
+            }
+            let _guard = state
+                .feedback_gate
+                .try_lock()
+                .map_err(|_| "feedback_busy")?;
+            let expected = match payload {
+                Value::Null => None,
+                Value::String(id)
+                    if id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()) =>
+                {
+                    Some(id)
+                }
+                _ => return Err("feedback_replay".into()),
+            };
+            if let Some(id) = &expected
+                && state.runtime.postmatch_status()["id"] != *id
+            {
+                return Err("feedback_replay_changed".into());
+            }
+            // The coach can attach only the reviewed file. General reports
+            // use a native picker. No filesystem path crosses view IPC.
+            #[cfg(windows)]
+            let current = expected
+                .as_deref()
+                .and_then(|id| state.runtime.feedback_source(id));
+            #[cfg(not(windows))]
+            let current: Option<PathBuf> = None;
+            let directory = state
+                .runtime
+                .configured_replay_directory(&state.store.settings()?);
+            let slot = state.feedback_replay.clone();
+            return tokio::task::spawn_blocking(move || {
+                let selected = current.filter(|p| p.is_file()).or_else(|| {
+                    let mut dialog = rfd::FileDialog::new()
+                        .set_parent(&window)
+                        .add_filter("StarCraft II replay", &["SC2Replay"]);
+                    if let Some(root) = directory.filter(|root| root.is_dir()) {
+                        dialog = dialog.set_directory(crate::replay::standard_path(&root));
+                    }
+                    dialog.pick_file()
+                });
+                match selected {
+                    None => Ok(Value::Null),
+                    Some(path) => slot.pick(&path, expected.as_deref()).map_err(String::from),
+                }
+            })
+            .await
+            .map_err(|_| "feedback_replay")?;
+        }
+        "sendFeedback" => {
+            let _guard = state
+                .feedback_gate
+                .try_lock()
+                .map_err(|_| "feedback_busy")?;
+            return crate::feedback::send(
+                payload,
+                state.offline,
+                &app.package_info().version.to_string(),
+                &state.feedback_replay,
+            )
+            .await;
+        }
+        "saveCoachKey" => {
+            let _guard = state.coach_gate.try_lock().map_err(|_| "coach_busy")?;
+            let (id, key) = match payload {
+                Value::String(key) => ("openai".to_owned(), key),
+                Value::Object(mut v) => {
+                    let Some(Value::String(key)) = v.remove("key") else {
+                        return Err("key_invalid".into());
+                    };
+                    (v["provider"].as_str().unwrap_or("").to_string(), key)
+                }
+                _ => return Err("key_invalid".into()),
+            };
+            let key = zeroize::Zeroizing::new(key);
+            crate::credentials::save(&state.store, crate::coach::Provider::parse(&id)?, key)?;
+            return Ok(Value::Null);
+        }
+        "removeCoachKey" => {
+            let _guard = state.coach_gate.try_lock().map_err(|_| "coach_busy")?;
+            let provider = if payload.is_null() {
+                crate::coach::Provider::OpenAi
+            } else {
+                crate::coach::Provider::parse(payload.as_str().ok_or("coach_provider")?)?
+            };
+            state.store.replace_encrypted_key(provider.id(), None)?;
+            return Ok(Value::Null);
+        }
+        "coachKeyStatus" => return crate::coach::status(&state.store, state.offline),
+        "coachUsage" => {
+            return state
+                .store
+                .usage_summary(payload.as_str().ok_or("coach_storage")?)
+                .map_err(|_| "coach_storage".into());
+        }
+        "checkCoachKey" | "refreshRouterModels" => {
+            if state.offline {
+                return Err("coach_offline".into());
+            }
+            let _guard = state.coach_gate.try_lock().map_err(|_| "coach_busy")?;
+            if command == "refreshRouterModels" {
+                return Ok(json!(crate::coach::refresh(&state.store).await?));
+            }
+            let provider =
+                crate::coach::Provider::parse(payload.as_str().ok_or("coach_provider")?)?;
+            return crate::coach::check_key(&state.store, provider).await;
+        }
+        "saveCoachPreferences" => {
+            crate::coach::save_preferences(&state.store, &payload)?;
+            return Ok(Value::Null);
+        }
+        "positionStatus" | "refinePositions" | "cancelPositions" => {
+            if state.offline
+                && !(cfg!(debug_assertions)
+                    && state.smoke_report.is_some()
+                    && std::env::var("SC2_COMPOSE_SMOKE_POSITIONS").as_deref() == Ok("1"))
+            {
+                return Ok(json!({"status":"unavailable"}));
+            }
+            #[cfg(windows)]
+            return state
+                .runtime
+                .position_command(&command, payload["id"].as_str().ok_or("replay_changed")?);
+            #[cfg(not(windows))]
+            return Ok(json!({"status":"unavailable"}));
+        }
+        "analysisCache" => {
+            if !payload.is_null() {
+                return Err("invalid_cache".into());
+            }
+            let store = state.store.clone();
+            #[cfg(windows)]
+            let runtime = state.runtime.clone();
+            return tokio::task::spawn_blocking(move || {
+                #[cfg(windows)]
+                let positions = runtime.position_cache_stats()?;
+                #[cfg(not(windows))]
+                let positions = json!({"count":0,"bytes":0,"active":false,"queued":0});
+                Ok(json!({"positions":positions, "coach":store.coach_cache_stats().map_err(|_|"coach_storage")?}))
+            }).await.map_err(err)?;
+        }
+        "clearAnalysisCache" => {
+            // Never route cache maintenance through clearStats. In particular
+            // keep the current replay, match history, settings and key intact.
+            let (positions, coach) = match payload.as_str() {
+                Some("positions") => (true, false),
+                Some("coach") => (false, true),
+                Some("all") => (true, true),
+                _ => return Err("invalid_cache".into()),
+            };
+            let _coach = if coach {
+                Some(state.coach_gate.try_lock().map_err(|_| "coach_busy")?)
+            } else {
+                None
+            };
+            let _gate = state.runtime.operation_gate.lock().await;
+            let store = state.store.clone();
+            let runtime = state.runtime.clone();
+            return tokio::task::spawn_blocking(move || {
+                if positions {
+                    #[cfg(windows)]
+                    runtime.clear_position_cache()?;
+                    #[cfg(not(windows))]
+                    let _ = runtime;
+                }
+                if coach {
+                    store.clear_coach_cache().map_err(|_| "coach_storage")?;
+                }
+                Ok(Value::Null)
+            })
+            .await
+            .map_err(err)?;
+        }
+        "coachHistory" => {
+            let id = payload["id"].as_str().ok_or("replay_changed")?;
+            if state.runtime.postmatch_status()["id"] != id {
+                return Err("replay_changed".into());
+            }
+            let pid = payload["pid"].as_u64().ok_or("replay_changed")?;
+            let language = payload["language"].as_str().ok_or("coach_language")?;
+            return Ok(Value::Array(crate::coach::history(
+                &state.store,
+                id,
+                pid,
+                language,
+            )?));
+        }
+        "replayTags" | "suggestTags" => {
+            if command == "replayTags" {
+                return Ok(state.runtime.tag_evidence(&payload).await?.local());
+            }
+            if state.offline {
+                return Err("coach_offline".into());
+            }
+            let _guard = state.coach_gate.try_lock().map_err(|_| "coach_busy")?;
+            let language = payload["language"].as_str().ok_or("coach_language")?;
+            let model = payload["model"].as_str().ok_or("coach_model")?;
+            return state
+                .runtime
+                .tag_evidence(&payload)
+                .await?
+                .request(&state.store, language, model)
+                .await;
+        }
+        "previewCoach" | "requestCoach" => {
+            let preview = command == "previewCoach";
+            let _guard = if preview {
+                None
+            } else {
+                if state.offline {
+                    return Err("coach_offline".into());
+                }
+                Some(state.coach_gate.try_lock().map_err(|_| "coach_busy")?)
+            };
+            let id = payload["id"].as_str().ok_or("replay_changed")?;
+            let pid = payload["pid"].as_u64().ok_or("replay_changed")?;
+            let language = payload["language"].as_str().ok_or("replay_changed")?;
+            let model = payload["model"].as_str().ok_or("coach_model")?;
+            let data = state.runtime.analysis_data(id).await?;
+            let result = if preview {
+                crate::coach::preview(&state.store, data, pid, language, model).await?
+            } else {
+                crate::coach::request(&state.store, data, pid, language, model).await?
+            };
+            if state.runtime.postmatch_status()["id"] != id {
+                return Err("replay_changed".into());
+            }
+            return Ok(result);
+        }
+        "chooseAnalysisReplay" => {
+            if !payload.is_null() || state.smoke_report.is_some() {
+                return Err("invalid_selection".into());
+            }
+            let directory = state
+                .runtime
+                .configured_replay_directory(&state.store.settings()?);
+            let selected = tokio::task::spawn_blocking(move || {
+                let mut dialog = rfd::FileDialog::new()
+                    .set_parent(&window)
+                    .add_filter("StarCraft II replay", &["SC2Replay"]);
+                if let Some(root) = directory.filter(|root| root.is_dir()) {
+                    dialog = dialog.set_directory(crate::replay::standard_path(&root));
+                }
+                dialog.pick_file()
+            })
+            .await
+            .map_err(err)?;
+            let _gate = state.runtime.operation_gate.lock().await;
+            return state
+                .runtime
+                .prepare_selected_postmatch(selected.as_deref());
+        }
+        _ => {}
+    }
     if let Some(result) = state.runtime.dispatch(&command, payload.clone()).await {
         return result;
     }
     match command.as_str() {
-        "getObsOverlayInfo" => obs_info(&state),
-        "getSmartOverlaySettings" => smart_overlay::get(&state.store),
-        "saveSmartOverlayDraft" => {
-            let _gate = state.runtime.operation_gate.lock().await;
-            smart_overlay::save_draft(&state.store, payload)
-        }
-        "applySmartOverlay" => {
-            let _gate = state.runtime.operation_gate.lock().await;
-            smart_overlay::apply(&state.store, payload)
-        }
-        "choosePostmatchReplay" => {
-            if !payload.is_null() {
-                return Err("Replay selection does not accept a renderer path".into());
-            }
-            let selected = tokio::task::spawn_blocking(|| {
-                rfd::FileDialog::new()
-                    .set_title("Выберите реплей для анализа")
-                    .add_filter("StarCraft II replay", &["SC2Replay"])
-                    .pick_file()
-            })
-            .await
-            .map_err(err)?;
-            let _gate = state.runtime.operation_gate.lock().await;
-            state
-                .runtime
-                .prepare_selected_postmatch(selected.as_deref())
-        }
-        "chooseSmartOverlayImage" => {
-            let input: smart_overlay::ChooseInput =
-                serde_json::from_value(payload).map_err(|_| "Invalid image selection request")?;
-            {
-                let _gate = state.runtime.operation_gate.lock().await;
-                smart_overlay::validate_choice(&state.store, &input)?;
-            }
-            let selected = tokio::task::spawn_blocking(|| {
-                rfd::FileDialog::new()
-                    .add_filter("Images", &["png", "jpg", "jpeg", "gif"])
-                    .pick_file()
-            })
-            .await
-            .map_err(err)?;
-            let _gate = state.runtime.operation_gate.lock().await;
-            let store = state.store.clone();
-            tokio::task::spawn_blocking(move || {
-                smart_overlay::import_selection(&store, &input, selected.as_deref())
-            })
-            .await
-            .map_err(err)?
-        }
-        "configureObsOverlay" => {
-            let _gate = state.runtime.operation_gate.lock().await;
-            obs_config::configure(&state.store, payload)?;
-            obs_info(&state)
-        }
-        "openObsOverlayPreview" => open_obs_preview(&state),
         "getAppVersion" => Ok(json!({"version":app.package_info().version.to_string()})),
         "minimizeWindow" => {
             window.minimize().map_err(err)?;
@@ -489,15 +608,20 @@ async fn dispatch(
             window.close().map_err(err)?;
             Ok(Value::Null)
         }
-        "openLocalStorage" => open_explorer(state.store.root(), false),
+        "composeUpdate" => {
+            let _guard = state.update_gate.try_lock().map_err(|_| "update_busy")?;
+            crate::updater::check(&app, state.offline, payload["install"] == true).await
+        }
+        "openLocalStorage" => open_explorer(state.store.root()),
         "openExternalUrl" => {
             let url = url::Url::parse(payload["url"].as_str().ok_or("Missing external URL")?)
                 .map_err(err)?;
             if url.scheme() != "https"
                 || !url.username().is_empty()
                 || url.password().is_some()
-                || !["github.com", "paypal.me", "www.donationalerts.com"]
+                || (!["github.com", "paypal.me", "www.donationalerts.com"]
                     .contains(&url.host_str().unwrap_or(""))
+                    && url.as_str() != "https://discord.gg/xrY5E3VmCY")
             {
                 return Err("External URL is not approved".into());
             }
@@ -512,18 +636,14 @@ async fn dispatch(
             Ok(Value::Null)
         }
         "revealReplay" => {
-            let path = payload["replayPath"]
-                .as_str()
-                .ok_or("Missing replay path")?;
-            let permitted = state
-                .store
-                .records("matches")?
-                .iter()
-                .any(|m| m["replayPath"] == path);
-            if !permitted {
-                return Err("Replay is not in this profile's match history".into());
-            }
-            open_explorer(Path::new(path), true)
+            let runtime = state.runtime.clone();
+            tokio::task::spawn_blocking(move || {
+                let file = runtime.history_replay(&payload)?;
+                crate::reveal::select_file(&file)
+            })
+            .await
+            .map_err(err)??;
+            Ok(Value::Null)
         }
         "listAvailableVoices" => {
             let folder = state.resources.join("voice-models");
@@ -542,47 +662,16 @@ async fn dispatch(
             available.sort();
             Ok(json!({"available":available}))
         }
-        "setCompactWindow" => {
-            let compact = payload["compact"].as_bool().ok_or("Invalid compact mode")?;
-            if compact {
-                let number = |key: &str, min: f64, max: f64| -> Result<f64, String> {
-                    payload[key]
-                        .as_f64()
-                        .filter(|n| n.is_finite() && *n >= min && *n <= max)
-                        .ok_or_else(|| format!("Invalid {key}"))
-                };
-                let width = number("width", 120., 2000.)?;
-                let height = number("height", 60., 2000.)?;
-                let dx = number("offsetX", -2000., 2000.)?;
-                let dy = number("offsetY", -2000., 2000.)?;
-                let mut old = state.compact.lock().map_err(err)?;
-                if old.is_none() {
-                    *old = Some((
-                        window.outer_position().map_err(err)?,
-                        window.inner_size().map_err(err)?,
-                    ));
-                }
-                let scale = window.scale_factor().map_err(err)?;
-                let origin = old.as_ref().unwrap().0;
-                window
-                    .set_min_size(None::<tauri::LogicalSize<f64>>)
-                    .map_err(err)?;
-                window
-                    .set_size(tauri::LogicalSize::new(width, height))
-                    .map_err(err)?;
-                window
-                    .set_position(PhysicalPosition::new(
-                        origin.x + (dx * scale) as i32,
-                        origin.y + (dy * scale) as i32,
-                    ))
-                    .map_err(err)?;
-            } else if let Some((position, size)) = state.compact.lock().map_err(err)?.take() {
-                window.set_size(size).map_err(err)?;
-                window.set_position(position).map_err(err)?;
-                window
-                    .set_min_size(Some(tauri::LogicalSize::new(1000., 650.)))
-                    .map_err(err)?;
+        "getWindowState" => crate::window_mode::status(&window),
+        "toggleMaximizeWindow" | "toggleFullscreenWindow" => {
+            if state.compact.lock().map_err(err)?.is_some() {
+                return Err("Exit compact mode first".into());
             }
+            crate::window_mode::toggle(&window, command == "toggleFullscreenWindow")
+        }
+        "setCompactWindow" => {
+            let mut saved = state.compact.lock().map_err(err)?;
+            crate::window_mode::compact(&window, &mut saved, &payload)?;
             Ok(Value::Null)
         }
         "showOverlay" | "hideOverlay" | "setOverlayPosition" | "setOverlayPlacementMode" => {
@@ -634,15 +723,33 @@ async fn dispatch(
             app.exit(if payload["ok"] == true { 0 } else { 1 });
             Ok(Value::Null)
         }
-        "smokeWindowState" => {
+        "smokeWindowState" | "smokeWindowSize" => {
             if state.smoke_report.is_none() {
-                return Err("Smoke reporting is disabled".into());
+                return Err("Native window checks are disabled".into());
+            }
+            if command == "smokeWindowSize" {
+                let dimension = |key: &str| {
+                    payload[key]
+                        .as_u64()
+                        .filter(|v| (300..=3840).contains(v))
+                        .ok_or("Invalid smoke size")
+                        .map(|v| v as f64)
+                };
+                window
+                    .set_size(tauri::LogicalSize::new(
+                        dimension("width")?,
+                        dimension("height")?,
+                    ))
+                    .map_err(err)?;
             }
             let scale = window.scale_factor().map_err(err)?;
             let size = window.inner_size().map_err(err)?;
-            Ok(json!({"width":size.width as f64/scale,"height":size.height as f64/scale}))
+            Ok(
+                json!({"width":size.width as f64/scale,"height":size.height as f64/scale,
+                "checkVoices":std::env::var("SC2_COMPOSE_SMOKE_VOICES").as_deref()==Ok("1"),
+                "resizable":window.is_resizable().map_err(err)?, "mode":crate::window_mode::status(&window)?}),
+            )
         }
-        "smokeObsHttpCheck" => smoke_obs_http_check(&state, &window).await,
         "smokePreparePostmatch" => {
             if state.smoke_report.is_none() || !payload.is_null() {
                 return Err("Explicit native smoke replay preparation is disabled".into());
@@ -665,7 +772,7 @@ async fn dispatch(
                         smoke_replay_error(e, &path, &state.resources)
                     )
                 })?;
-            let initial = state.runtime.postmatch_status(true);
+            let initial = state.runtime.postmatch_status();
             let _gate = state.runtime.operation_gate.lock().await;
             state.runtime.prepare_selected_postmatch(Some(&path))?;
             Ok(
@@ -676,7 +783,7 @@ async fn dispatch(
             if state.smoke_report.is_none() || !payload.is_null() {
                 return Err("Explicit native smoke replay preparation is disabled".into());
             }
-            let Some(value) = state.runtime.postmatch_data(true)? else {
+            let Some(value) = state.runtime.postmatch_data()? else {
                 return Ok(Value::Null);
             };
             Ok(smoke_postmatch_counts(&value))
@@ -690,7 +797,7 @@ async fn dispatch(
             }
             let facts = state
                 .runtime
-                .postmatch_data(true)?
+                .postmatch_data()?
                 .ok_or("Prepared facts are missing")?;
             let map_sha = facts["map_sha256"]
                 .as_str()
@@ -705,36 +812,15 @@ async fn dispatch(
             }
             let facts = state
                 .runtime
-                .postmatch_data(true)?
+                .postmatch_data()?
                 .ok_or("Prepared facts are missing")?;
             let background = facts["map_background"].clone();
             if background["status"] == "ready" {
-                use sha2::Digest;
-                let source = url::Url::parse(
-                    obs_info(&state)?["url"]
-                        .as_str()
-                        .ok_or("Source URL missing")?,
-                )
-                .map_err(err)?;
-                let map_url = source
-                    .join(background["url"].as_str().ok_or("Map URL missing")?)
-                    .map_err(err)?;
-                if map_url.origin() != source.origin()
-                    || !map_url.path().starts_with("/api/overlay/maps/")
-                {
-                    return Err("Map smoke URL escaped owned source".into());
-                }
-                let client = reqwest::Client::builder()
-                    .no_proxy()
-                    .timeout(std::time::Duration::from_secs(5))
-                    .build()
-                    .map_err(err)?;
-                let bytes = smoke_get(&client, map_url.as_str(), 16 * 1024 * 1024).await?;
-                if background["image_sha256"] != format!("{:x}", sha2::Sha256::digest(&bytes))
-                    || !bytes.starts_with(b"\x89PNG\r\n\x1a\n")
-                {
-                    return Err("Native HTTP map checksum mismatch".into());
-                }
+                let image_sha = background["image_sha256"]
+                    .as_str()
+                    .ok_or("Missing map hash")?;
+                // Validate the cached PNG directly. No server or browser URL is involved.
+                crate::map_background::image(state.store.root(), image_sha)?;
             }
             Ok(background)
         }
@@ -744,13 +830,64 @@ async fn dispatch(
             if command == "saveSettings" {
                 state.runtime.validate_review_settings(&payload)?;
             }
+            // UI-only preferences must not restart SC2 monitoring or clear the live session.
+            let ui_only = payload.as_object().is_some_and(|p| {
+                p.keys().all(|key| {
+                    matches!(
+                        key.as_str(),
+                        "autoSwitchToCurrentMatch" | "language" | "voice"
+                    )
+                })
+            });
+            let auto_only = payload
+                .as_object()
+                .is_some_and(|p| p.len() == 1 && p.contains_key("autoRefinePositions"));
+            let update_tray = command == "saveSettings" && payload.get("language").is_some();
             let result = state.store.handle(&command, payload)?;
-            if command == "saveSettings" {
-                state.runtime.reload_settings()?;
+            if update_tray && let Some(items) = app.try_state::<TrayLabels>() {
+                let (show, quit) = tray_text(&result["settings"]["language"]);
+                let _ = items.show.set_text(show);
+                let _ = items.quit.set_text(quit);
+            }
+            if command == "saveSettings" && !ui_only {
+                // A background preference is independent of the current
+                // match. Preserve the active link watcher and voice state.
+                if auto_only {
+                    #[cfg(windows)]
+                    state.runtime.apply_auto_refine_setting()?;
+                } else {
+                    state.runtime.reload_settings()?;
+                }
             }
             Ok(result)
         }
     }
+}
+
+// The native smoke modifies preferences, inserts test records and clears
+// caches. An inherited report variable must never target a normal profile.
+fn smoke_profile(explicit: Option<&std::ffi::OsStr>, report: &Path) -> Result<PathBuf, String> {
+    let path = Path::new(explicit.ok_or("Missing smoke test profile")?);
+    let fail = "Use an isolated smoke profile and its own report.json";
+    if !path.is_absolute() || !report.is_absolute() {
+        return Err(fail.into());
+    }
+    let root = path.canonicalize().map_err(|_| fail)?;
+    let id = root
+        .file_name()
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.strip_prefix("smoke-"))
+        .and_then(|s| uuid::Uuid::parse_str(s).ok());
+    if id.is_none()
+        || !root
+            .parent()
+            .is_some_and(|p| p.ends_with(".compose-test-data"))
+        || !report.is_file()
+        || report.canonicalize().map_err(|_| fail)? != root.join("report.json")
+    {
+        return Err(fail.into());
+    }
+    Ok(root)
 }
 
 fn visual_review_profile(explicit: Option<&std::ffi::OsStr>) -> Result<PathBuf, String> {
@@ -802,7 +939,7 @@ fn visual_review_profile(explicit: Option<&std::ffi::OsStr>) -> Result<PathBuf, 
 pub fn run() {
     let visual_review = std::env::var("SC2_COMPOSE_VISUAL_REVIEW").is_ok_and(|value| value == "1");
     // Validate before the single-instance plugin and Store::open: invalid review mode must never touch a real profile.
-    let visual_root = if visual_review {
+    let test_root = if visual_review {
         assert!(
             std::env::var_os("SC2_COMPOSE_SMOKE_REPORT").is_none(),
             "Visual review and automated smoke must use separate instances"
@@ -812,9 +949,15 @@ pub fn run() {
                 .expect("Refusing unmarked visual review profile"),
         )
     } else {
-        None
+        std::env::var_os("SC2_COMPOSE_SMOKE_REPORT").map(|report| {
+            smoke_profile(
+                std::env::var_os("SC2_ASSISTANT_DATA_DIR").as_deref(),
+                Path::new(&report),
+            )
+            .expect("Refusing non-isolated smoke profile")
+        })
     };
-    let builder = tauri::Builder::default();
+    let builder = tauri::Builder::default().plugin(tauri_plugin_updater::Builder::new().build());
     // Isolated verification must not attach to or focus the user's running instance.
     let builder = if std::env::var_os("SC2_COMPOSE_SMOKE_REPORT").is_none() && !visual_review {
         builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
@@ -837,9 +980,9 @@ pub fn run() {
             })();
             response.unwrap_or_else(|_|tauri::http::Response::builder().status(404).body(Vec::new()).unwrap())
         })
-        .invoke_handler(tauri::generate_handler![dispatch])
+        .invoke_handler(tauri::generate_handler![dispatch,analysis_map,analysis_positions])
         .setup(move |app|{
-            let root=if let Some(root)=visual_root.clone(){root}else{profile_root(app.handle())?};
+            let root=if let Some(root)=test_root.clone(){root}else{profile_root(app.handle())?};
             let store=Arc::new(Store::open(root)?);
             let resources=resource_root(app.handle())?;
             let parser=resources.join("compose-runtime");
@@ -848,22 +991,21 @@ pub fn run() {
             let smoke_report=std::env::var_os("SC2_COMPOSE_SMOKE_REPORT").map(PathBuf::from);
             let runtime=Runtime::new(store.clone(),replay,Arc::new(move |event,value|{let _=handle.emit(event,value);}))?;
             let runtime=if visual_review{runtime.for_visual_review()?}else if smoke_report.is_some(){runtime.without_network()}else{runtime};
-            let obs_assets=if cfg!(debug_assertions){Path::new(env!("CARGO_MANIFEST_DIR")).join("../dist-obs")}else{resources.join("obs-web")};
-            let port=match std::env::var("SC2_COMPOSE_OVERLAY_PORT"){
-                Ok(value)=>value.parse::<u16>().ok().filter(|port|*port>=1024||(*port==0&&(smoke_report.is_some()||visual_review))).ok_or("OBS port must be between1024and65535"),
-                Err(_)=>Ok(obs_config::DEFAULT_PORT),
-            };
-            let obs_result=match port{
-                Ok(port)=>tauri::async_runtime::block_on(ObsServer::start(store.clone(),runtime.clone(),obs_assets,port)),
-                Err(error)=>Err(error.to_string()),
-            };
-            let (obs_server,obs_error)=match obs_result{Ok(server)=>(Some(server),None),Err(error)=>(None,Some(error))};
             if smoke_report.is_none(){
                 // Interactive startup only, matching incumbent automatic SC2 detection.
                 if !visual_review {tauri::async_runtime::block_on(async {runtime.start_autostart();});}
-                setup_tray(app)?;
+                setup_tray(app, &store.settings()?["language"])?;
             }
-            app.manage(Desktop{store,runtime,resources,compact:Mutex::new(None),smoke_report:smoke_report.clone(),obs_server,obs_error});
+            app.manage(Desktop {
+                store, runtime, resources,
+                feedback_gate: tokio::sync::Mutex::new(()),
+                feedback_replay: Arc::default(),
+                update_gate: tokio::sync::Mutex::new(()),
+                coach_gate: tokio::sync::Mutex::new(()),
+                compact: Mutex::new(None),
+                offline: visual_review || smoke_report.is_some(),
+                smoke_report: smoke_report.clone(),
+            });
             if let Some(window)=app.get_webview_window("main") {
                 if smoke_report.is_some(){
                     let script=include_str!("smoke.js");
@@ -890,7 +1032,7 @@ pub fn run() {
                 }
         })
         .build(tauri::generate_context!()).expect("Unable to build SC2 Adjutant Compose")
-        .run(|app,event|{if matches!(event,tauri::RunEvent::Exit){let state=app.state::<Desktop>();if let Some(server)=&state.obs_server{server.shutdown();}state.runtime.shutdown();}});
+        .run(|app,event|{if matches!(event,tauri::RunEvent::Exit){let state=app.state::<Desktop>();state.runtime.shutdown();}});
 }
 
 #[cfg(test)]
@@ -926,6 +1068,27 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn smoke_never_opens_the_default_or_an_unrelated_profile() {
+        let temp = tempfile::tempdir().unwrap();
+        let other = temp.path().join("report.json");
+        let test = temp
+            .path()
+            .join(".compose-test-data")
+            .join(format!("smoke-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&test).unwrap();
+        let report = test.join("report.json");
+        std::fs::write(&report, b"").unwrap();
+        std::fs::write(&other, b"").unwrap();
+        assert!(smoke_profile(None, &report).is_err());
+        assert!(smoke_profile(Some(temp.path().as_os_str()), &other).is_err());
+        assert!(smoke_profile(Some(test.as_os_str()), &other).is_err());
+        assert_eq!(
+            smoke_profile(Some(test.as_os_str()), &report).unwrap(),
+            test.canonicalize().unwrap()
+        );
+    }
+
     #[test]
     fn visual_review_requires_an_explicit_absolute_profile_with_its_own_marker() {
         assert!(visual_review_profile(None).is_err());

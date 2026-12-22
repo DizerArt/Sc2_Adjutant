@@ -14,7 +14,7 @@ import { BinaryReplayMetadataReader } from "../infrastructure/replay/binary-repl
 import { SidecarReplayMetadataReader } from "../infrastructure/replay/sidecar-replay-metadata-reader.js";
 import { Sc2ReplayAnalysisReader } from "../infrastructure/replay/sc2-replay-analysis-reader.js";
 import type { ReplayFile } from "../domain/ports/replay-metadata-reader-port.js";
-import { readPostmatchFacts } from "./postmatch-facts.js";
+import { readPositionHeader, readPostmatchFacts } from "./postmatch-facts.js";
 import { readCachedMapImage } from "./map-assets.js";
 
 type RecordWithId = { readonly id: string };
@@ -66,6 +66,10 @@ export type CompatibilityPayload = {
 
 export async function executeCompatibility(command: string, payload: CompatibilityPayload): Promise<unknown> {
   if(command === "mapImage") return readCachedMapImage(payload.mapSha256);
+  if (command === "positionHeader") {
+    if (!payload.replayPath) throw new Error("Missing replay path.");
+    return readPositionHeader(payload.replayPath);
+  }
   if (command === "postMatchFacts") {
     if (!payload.replayPath) throw new Error("Missing replay path.");
     return readPostmatchFacts(payload.replayPath, payload.duration);

@@ -18,7 +18,7 @@ async function main(): Promise<void> {
   }
   const request = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { command: unknown; payload: CompatibilityPayload };
   if (typeof request.command !== "string" || !request.payload || typeof request.payload !== "object") throw new Error("Invalid compatibility request.");
-  if (request.command === "metadata" || request.command === "analysis" || request.command === "postMatchFacts") {
+  if (request.command === "metadata" || request.command === "analysis" || request.command === "postMatchFacts" || request.command === "positionHeader") {
     const path = request.payload.file?.path ?? request.payload.replayPath;
     if (typeof path !== "string" || extname(path).toLowerCase() !== ".sc2replay") throw new Error("Choose a .SC2Replay file.");
     const info = await stat(path);

@@ -95,7 +95,10 @@ export class RegisterDetectedGame {
     const createdOpponent = existingOpponent === null;
     const effectiveOpponentId = existingMatch?.opponentId ?? existingOpponent?.id ?? opponentId;
     const baseOpponent = existingOpponent
-      ? mergeLocalOpponentSample(existingOpponent, opponentSample, now)
+      ? mergeLocalOpponentSample(existingOpponent, {
+          ...opponentSample,
+          race: existingMatch ? liveRace(existingMatch.opponentRace, opponentSample.race) : opponentSample.race
+        }, now)
       : createOpponent({
         id: effectiveOpponentId,
         nickname: opponentSample.name,
@@ -380,41 +383,51 @@ async function findExistingOpponentByBattleTag(
   return opponents.find((opponent) => battleTagsMatch(opponent.battleTag, battleTag)) ?? null;
 }
 
+function liveRace(previous: Match["opponentRace"], current: Match["opponentRace"]) {
+  if (current === "Unknown" || (current === "Random" && previous !== "Unknown")) return previous;
+  return current;
+}
+
 function mergeDetectedMatch(existingMatch: Match, detectedMatch: Match, now: string): Match {
   return {
     ...existingMatch,
-    playerRace: existingMatch.playerRace === "Unknown" ? detectedMatch.playerRace : existingMatch.playerRace,
-    opponentRace: existingMatch.opponentRace === "Unknown" ? detectedMatch.opponentRace : existingMatch.opponentRace,
+    playerRace: liveRace(existingMatch.playerRace, detectedMatch.playerRace),
+    opponentRace: liveRace(existingMatch.opponentRace, detectedMatch.opponentRace),
     result: existingMatch.result === "unknown" ? detectedMatch.result : existingMatch.result,
     updatedAt: now
   };
 }
 
 function mergeLocalOpponentSample(opponent: Opponent, opponentPlayer: GameSessionPlayer, now: string): Opponent {
-  const nextRace =
-    opponent.race !== "Unknown" || opponentPlayer.race === "Unknown" ? opponent.race : opponentPlayer.race;
+  // A known account can play several ladders. Never seed a new race with
+  // the rating or league of the previous one.
+  const nextRace = opponentPlayer.race === "Unknown" ? opponent.race : opponentPlayer.race;
+  const previous = opponent.raceProfiles?.[nextRace];
+  const changedRace = nextRace !== opponent.race;
   const nextMmr = normalizeSessionMmr(opponentPlayer.mmr);
   const nextBattleTag = safeOpponentBattleTag(opponentPlayer.battleTag, undefined);
-  const targetRace = nextRace === "Unknown" ? opponentPlayer.race : nextRace;
   const battleTagChanged = nextBattleTag !== undefined && !battleTagsMatch(opponent.battleTag, nextBattleTag);
 
   return {
     ...opponent,
     race: nextRace,
     raceProfiles:
-      nextMmr === undefined
+      nextMmr === undefined && !changedRace
         ? opponent.raceProfiles
         : {
           ...opponent.raceProfiles,
-          [targetRace]: {
-            ...opponent.raceProfiles?.[targetRace],
-            mmrAtLastMatch: nextMmr,
+          [nextRace]: {
+            ...(changedRace ? { notes: [], strategyTags: [] } : {}),
+            ...previous,
+            mmrAtLastMatch: nextMmr ?? previous?.mmrAtLastMatch,
             updatedAt: now
           }
         },
-    mmrAtLastMatch: nextMmr ?? opponent.mmrAtLastMatch,
+    mmrAtLastMatch: nextMmr ?? (changedRace ? previous?.mmrAtLastMatch : opponent.mmrAtLastMatch),
+    league: changedRace ? previous?.league : opponent.league,
+    confidenceScore: changedRace ? previous?.confidenceScore : opponent.confidenceScore,
     battleTag: nextBattleTag ?? opponent.battleTag,
-    updatedAt: nextRace !== opponent.race || nextMmr !== undefined || battleTagChanged ? now : opponent.updatedAt
+    updatedAt: changedRace || nextMmr !== undefined || battleTagChanged ? now : opponent.updatedAt
   };
 }
 

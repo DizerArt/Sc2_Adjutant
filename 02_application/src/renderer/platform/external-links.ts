@@ -1,8 +1,11 @@
+import { supportInvite } from "../../shared/ipc/feedback.js";
+
 /** Keep approved external links in the system browser, matching Electron. */
 const hosts = new Set(["github.com", "paypal.me", "www.donationalerts.com"]);
 export function approvedExternalUrl(value: string): string | null {
   try {
     const url = new URL(value);
+    if (url.href === supportInvite) return supportInvite;
     return url.protocol === "https:" && !url.username && !url.password && hosts.has(url.hostname)
       ? url.href : null;
   } catch { return null; }

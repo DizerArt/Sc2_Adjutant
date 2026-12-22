@@ -153,8 +153,7 @@
               "race note"
             ],
             "strategyTags": [
-              "macro",
-              "rush"
+              "drop"
             ],
             "updatedAt": "2026-10-25T00:00:00.000Z"
           },
@@ -178,8 +177,7 @@
           "A & B < C"
         ],
         "strategyTags": [
-          "macro",
-          "rush"
+          "drop"
         ],
         "markers": [
           "heart"
@@ -209,8 +207,7 @@
               "race note"
             ],
             "strategyTags": [
-              "macro",
-              "rush"
+              "drop"
             ],
             "confidenceScore": 0.9,
             "updatedAt": "2026-10-25T00:00:00.000Z"
@@ -237,8 +234,7 @@
           "A & B < C"
         ],
         "strategyTags": [
-          "macro",
-          "rush"
+          "drop"
         ],
         "markers": [],
         "confidenceScore": 0.9,

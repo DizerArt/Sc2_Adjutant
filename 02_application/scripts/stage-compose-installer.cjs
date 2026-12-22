@@ -18,11 +18,11 @@ const sha=crypto.createHash('sha256').update(fs.readFileSync(target)).digest('he
 fs.writeFileSync(path.join(output,'SHA256SUMS.txt'),`${sha}  ${name}\n`);
 fs.writeFileSync(path.join(output,'README.txt'),[
   'SC2 Adjutant Compose - Windows x64 installation preview',
-  `Run ${name}. Select English or Russian and the destination folder.`,
+  `Run ${name}. Select English, Russian or German and the destination folder.`,
   'Installs for the current user. Existing Electron installation and profile are separate.',
   'Includes application resources, maps and Node. WebView2 is required; the installer downloads it if absent.',
   'Exit Compose from its tray menu before updating. Keep app data when uninstalling to preserve history/settings.',
-  'This local installer is unsigned. No publication or automatic update service is configured.',
+  'Unsigned local preview only. For signed update packages follow docs/compose/RELEASES.md.',
   'Verified gates and known limitations: docs/compose/STATUS.md and INSTALLATION.md.'
 ].join('\r\n')+'\r\n');
 console.log(JSON.stringify({installer:target,bytes:fs.statSync(target).size,sha256:sha}));

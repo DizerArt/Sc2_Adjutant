@@ -24,9 +24,11 @@ pub fn race(value: &Value) -> &'static str {
 
 pub fn default_settings() -> Value {
     json!({"language":"en","region":"unknown","defaultRace":"Unknown","pollingIntervalMs":1000,
+        "autoSwitchToCurrentMatch":true,"autoRefinePositions":true,
         "externalSourcesEnabled":true,"externalSources":{"sc2Pulse":true,"localFixture":true},
         "overlayEnabled":false,"overlayPosition":"top-right","overlayPlacementMode":false,
-        "voice":{"enabled":false,"provider":"piper","voiceEn":"en_US-glados","volume":0.7,
+        "voice":{"enabled":false,"provider":"piper","languageMode":"auto",
+        "voiceEn":"en_US-amy-medium","voiceRu":"ru_RU-natasha-medium","voiceDe":"de_DE-kerstin-medium","adjutantMix":0.7,"volume":0.7,
         "speakingRate":1,"announceOnLaunch":true,"announceOpponentCard":true,"announceMatchSummary":false},"updatedAt":now()})
 }
 
@@ -64,7 +66,13 @@ pub fn update_settings(current: &Value, input: &Value) -> Result<Value, String> 
                     result[key] = json!(normalized);
                 }
             }
-            "language" => result[key] = json!(if value == "ru" { "ru" } else { "en" }),
+            "language" => {
+                result[key] = json!(match value.as_str() {
+                    Some("ru") => "ru",
+                    Some("de") => "de",
+                    _ => "en",
+                })
+            }
             "region" => {
                 let region = value
                     .as_str()
@@ -87,7 +95,11 @@ pub fn update_settings(current: &Value, input: &Value) -> Result<Value, String> 
                         .clamp(500.0, 10_000.0) as u64
                 )
             }
-            "overlayEnabled" | "overlayPlacementMode" | "externalSourcesEnabled" => {
+            "overlayEnabled"
+            | "overlayPlacementMode"
+            | "externalSourcesEnabled"
+            | "autoSwitchToCurrentMatch"
+            | "autoRefinePositions" => {
                 result[key] = json!(value.as_bool().ok_or("Expected boolean setting")?);
             }
             "overlayPosition" => {
@@ -117,11 +129,11 @@ pub fn update_settings(current: &Value, input: &Value) -> Result<Value, String> 
                 for (name, setting) in value.as_object().ok_or("Expected nested settings object")? {
                     let target = &mut result[key][name];
                     match (key.as_str(), name.as_str()) {
-                        ("voice", "volume") => {
+                        ("voice", "volume" | "adjutantMix") => {
                             *target = json!(
                                 setting
                                     .as_f64()
-                                    .ok_or("Volume must be numeric")?
+                                    .ok_or("Volume and voice effect must be numeric")?
                                     .clamp(0.0, 1.0)
                             )
                         }
@@ -135,6 +147,24 @@ pub fn update_settings(current: &Value, input: &Value) -> Result<Value, String> 
                         }
                         ("voice", "provider") => {
                             *target = json!(if setting == "off" { "off" } else { "piper" })
+                        }
+                        ("voice", "languageMode") => {
+                            if matches!(setting.as_str(), Some("en" | "ru" | "de" | "auto")) {
+                                *target = setting.clone();
+                            }
+                        }
+                        ("voice", "voiceDe") => {
+                            if setting == "de_DE-kerstin-medium" {
+                                *target = setting.clone();
+                            }
+                        }
+                        ("voice", "voiceRu") => {
+                            if matches!(
+                                setting.as_str(),
+                                Some("ru_RU-natasha-medium" | "ru_RU-irina-medium")
+                            ) {
+                                *target = setting.clone();
+                            }
                         }
                         ("voice", "voiceEn") => {
                             if ["en_US-glados", "en_US-amy-medium"]
@@ -188,8 +218,131 @@ fn strings(value: &Value, width: Option<usize>, count: Option<usize>) -> Result<
     Ok(json!(items))
 }
 
+pub(crate) static STYLE_TAGS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../resources/sc2-style-tags.json")).expect("tag catalog")
+});
+
+fn tag_key(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect()
+}
+
+fn tag_id(tag: &str) -> Option<&'static str> {
+    if let Some(id) = tag.strip_prefix('@') {
+        return STYLE_TAGS
+            .as_object()?
+            .get_key_value(id)
+            .map(|(key, _)| key.as_str());
+    }
+    let text = tag_key(tag);
+    STYLE_TAGS.as_object()?.iter().find_map(|(id, entry)| {
+        [&entry["en"], &entry["de"], &entry["ru"]]
+            .into_iter()
+            .chain(entry["aliases"].as_array()?)
+            .filter_map(Value::as_str)
+            .any(|alias| tag_key(alias) == text)
+            .then_some(id.as_str())
+    })
+}
+
+pub fn strategy_tags_for_race<'a>(opponent: &'a Value, target: &str) -> &'a [Value] {
+    opponent["raceProfiles"][target]["strategyTags"]
+        .as_array()
+        .or_else(|| {
+            if race(&opponent["race"]) == target {
+                opponent["strategyTags"].as_array()
+            } else {
+                None
+            }
+        })
+        .map_or(&[], Vec::as_slice)
+}
+
+// A tag edit is a compare-and-append (or a single explicit removal), never
+// a replacement of an entire profile. Preserve race, MMR and other tabs.
+pub fn edit_strategy_tags(mut opponent: Value, input: &Value) -> Result<Value, String> {
+    let target = race(&input["race"]);
+    if input["race"] != target {
+        return Err("tags_changed".into());
+    }
+    let current = race(&opponent["race"]) == target;
+    let mut tags = strategy_tags_for_race(&opponent, target).to_vec();
+    if input["expected"].as_array() != Some(&tags) {
+        return Err("tags_changed".into());
+    }
+    if let Some(index) = input["remove"].as_u64() {
+        if index >= tags.len() as u64 {
+            return Err("tags_changed".into());
+        }
+        tags.remove(index as usize);
+    } else if let Some(items) = input["suggestions"].as_array() {
+        if items.is_empty() || items.len() > 12 {
+            return Err("tags_limit".into());
+        }
+        for item in items {
+            let id = item
+                .as_str()
+                .filter(|v| STYLE_TAGS.get(*v).is_some())
+                .ok_or("tags_unknown")?;
+            if !tags
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|tag| tag_id(tag) == Some(id))
+            {
+                tags.push(json!(format!("@{id}")));
+            }
+        }
+    } else {
+        let text = input["text"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.chars().count() <= 16)
+            .ok_or("tags_unknown")?;
+        if !tags.iter().filter_map(Value::as_str).any(|tag| {
+            tag.to_lowercase() == text.to_lowercase()
+                || tag_id(text).is_some_and(|id| tag_id(tag) == Some(id))
+        }) {
+            tags.push(json!(text));
+        }
+    }
+    if tags.len() > 12 {
+        return Err("tags_limit".into());
+    }
+    if !opponent["raceProfiles"].is_object() {
+        opponent["raceProfiles"] = json!({});
+    }
+    if !opponent["raceProfiles"][target].is_object() {
+        let mut profile = json!({});
+        if current {
+            for field in [
+                "mmrAtLastMatch",
+                "league",
+                "totalGamesAtLastMatch",
+                "confidenceScore",
+            ] {
+                if let Some(value) = opponent.get(field) {
+                    profile[field] = value.clone();
+                }
+            }
+        }
+        opponent["raceProfiles"][target] = profile;
+    }
+    let stamp = now();
+    if current {
+        opponent["strategyTags"] = json!(tags);
+    }
+    opponent["raceProfiles"][target]["strategyTags"] = json!(tags);
+    opponent["raceProfiles"][target]["updatedAt"] = json!(stamp);
+    opponent["updatedAt"] = json!(stamp);
+    Ok(opponent)
+}
+
 pub fn edit_opponent(mut opponent: Value, input: &Value) -> Result<Value, String> {
     let fields = input.as_object().ok_or("Profile must be an object")?;
+    let previous_race = race(&opponent["race"]);
+    let previous_tags = opponent["strategyTags"].as_array().cloned();
     let mut update_profile = false;
     for (key, value) in fields {
         match key.as_str() {
@@ -258,8 +411,25 @@ pub fn edit_opponent(mut opponent: Value, input: &Value) -> Result<Value, String
         if !opponent["raceProfiles"].is_object() {
             opponent["raceProfiles"] = json!({});
         }
+        // Older profiles only had a top-level tag list. Keep it with its
+        // race before switching. The profile form itself does not edit tags.
+        if target != previous_race
+            && !opponent["raceProfiles"][previous_race]["strategyTags"].is_array()
+            && let Some(tags) = previous_tags
+            && !tags.is_empty()
+        {
+            opponent["raceProfiles"][previous_race]["strategyTags"] = Value::Array(tags);
+            opponent["raceProfiles"][previous_race]["updatedAt"] = json!(stamp);
+        }
         if !opponent["raceProfiles"][target].is_object() {
             opponent["raceProfiles"][target] = json!({});
+        }
+        if input["strategyTags"].is_null() {
+            if let Some(tags) = opponent["raceProfiles"][target]["strategyTags"].as_array() {
+                opponent["strategyTags"] = json!(tags);
+            } else if target != previous_race {
+                opponent["strategyTags"] = json!([]);
+            }
         }
         for key in [
             "mmrAtLastMatch",
@@ -293,11 +463,16 @@ pub fn change_note(mut opponent: Value, input: &Value, remove: bool) -> Result<V
             .cloned()
             .unwrap_or_default()
     };
+    let index = input["noteIndex"]
+        .as_u64()
+        .and_then(|i| usize::try_from(i).ok());
+    if let Some(expected) = input.get("expectedNote")
+        && index.and_then(|i| notes.get(i)) != Some(expected)
+    {
+        return Err("note_conflict".into());
+    }
     if remove {
-        let Some(index) = input["noteIndex"]
-            .as_u64()
-            .and_then(|n| usize::try_from(n).ok())
-        else {
+        let Some(index) = index else {
             return Ok(opponent);
         };
         if index >= notes.len() {
@@ -315,9 +490,12 @@ pub fn change_note(mut opponent: Value, input: &Value, remove: bool) -> Result<V
         if note.is_empty() {
             return Ok(opponent);
         }
-        notes.push(json!(note));
-        if notes.len() > 5 {
-            notes.drain(0..notes.len() - 5);
+        if let Some(i) = index.filter(|_| input.get("expectedNote").is_some()) {
+            notes[i] = json!(note);
+        } else if notes.len() < 5 {
+            notes.push(json!(note));
+        } else {
+            return Err("note_full".into());
         }
     }
     let stamp = now();
@@ -358,6 +536,72 @@ mod tests {
         }
         value
     }
+
+    #[test]
+    fn confirmed_tags_are_additive_deduplicated_and_isolated_by_race() {
+        let v = json!({"id":"op","nickname":"P","race":"Terran","mmrAtLastMatch":4550,
+            "strategyTags":["keep", "Прокси 2 барака"],"raceProfiles":{"Zerg":{"notes":["private"],"strategyTags":["Frühe Expansion"]}}});
+        let req = json!({"race":"Terran","expected":v["strategyTags"], "suggestions":["proxy2rax","workers","workers"]});
+        let updated = edit_strategy_tags(v.clone(), &req).unwrap();
+        assert_eq!(
+            updated["strategyTags"],
+            json!(["keep", "Прокси 2 барака", "@workers"])
+        );
+        assert_eq!(updated["raceProfiles"]["Terran"]["mmrAtLastMatch"], 4550);
+        assert!(edit_strategy_tags(updated.clone(), &req).is_err());
+        let next=edit_strategy_tags(updated.clone(),&json!({"race":"Zerg","expected":["Frühe Expansion"],"suggestions":["fastExpand","fastThird"]})).unwrap();
+        assert_eq!(
+            next["raceProfiles"]["Zerg"]["strategyTags"],
+            json!(["Frühe Expansion", "@fastThird"])
+        );
+        assert_eq!(
+            next["raceProfiles"]["Zerg"]["notes"],
+            v["raceProfiles"]["Zerg"]["notes"]
+        );
+        assert_eq!(next["race"], "Terran");
+        assert_eq!(next["strategyTags"], updated["strategyTags"]);
+        let full = (0..12)
+            .map(|i| json!(format!("text-{i}")))
+            .collect::<Vec<_>>();
+        let mut locked = v.clone();
+        locked["strategyTags"] = json!(full);
+        assert_eq!(
+            edit_strategy_tags(
+                locked,
+                &json!({"race":"Terran","expected":full,"suggestions":["workers"]})
+            )
+            .unwrap_err(),
+            "tags_limit"
+        );
+        assert!(
+            edit_strategy_tags(
+                v.clone(),
+                &json!({"race":"Terran","expected":v["strategyTags"],"suggestions":["unknown"]})
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn profile_edits_preserve_live_tags_and_legacy_tags_of_another_race() {
+        let v = json!({"race":"Terran","strategyTags":["keep, comma"],"raceProfiles":{"Zerg":{"strategyTags":["@fastThird"]}}});
+        let zerg = edit_opponent(v, &json!({"race":"Zerg","league":"Master"})).unwrap();
+        assert_eq!(zerg["strategyTags"], json!(["@fastThird"]));
+        let next = edit_strategy_tags(
+            zerg,
+            &json!({"race":"Zerg","expected":["@fastThird"],"suggestions":["workers"]}),
+        )
+        .unwrap();
+        let saved = edit_opponent(next, &json!({"mmrAtLastMatch":4550})).unwrap();
+        assert_eq!(
+            saved["raceProfiles"]["Zerg"]["strategyTags"],
+            json!(["@fastThird", "@workers"])
+        );
+        let terran = edit_opponent(saved, &json!({"race":"Terran"})).unwrap();
+        assert_eq!(terran["strategyTags"], json!(["keep, comma"]));
+        let protoss = edit_opponent(terran, &json!({"race":"Protoss"})).unwrap();
+        assert_eq!(protoss["strategyTags"], json!([]));
+    }
+
     #[test]
     fn profile_updates_match_incumbent_typescript() {
         let fixture: Value =

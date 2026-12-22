@@ -55,7 +55,13 @@ export type AddOpponentNoteResponse = {
   readonly opponent: Opponent;
 };
 
+export type EditOpponentNoteRequest = AddOpponentNoteRequest & {
+  readonly noteIndex: number;
+  readonly expectedNote: string;
+};
+
 export type RemoveOpponentNoteRequest = {
+  readonly expectedNote?: string;
   readonly opponentId: string;
   readonly noteIndex: number;
   readonly race?: Race;
@@ -94,6 +100,7 @@ export type MatchFavoriteRequest = ToggleMatchFavoriteRequest;
 export type MatchFavoriteResponse = ToggleMatchFavoriteResponse;
 
 export type RevealReplayRequest = {
+  readonly matchId: string;
   readonly replayPath: string;
 };
 
@@ -120,10 +127,13 @@ export type MonitoringStatus = {
   readonly currentSession?: MonitoringSessionStatus;
   readonly lastDetectedOpponent?: string;
   readonly lastSavedMatchId?: string;
+  readonly lastSavedAt?: string;
   readonly lastError?: string;
 };
 
 export type MonitoringSessionStatus = {
+  /** Stable across polls and profile enrichment in Compose. */
+  readonly id?: string;
   readonly active: boolean;
   readonly mode: string;
   readonly detectedAt: string;
@@ -146,6 +156,11 @@ export type ReplayWatcherStatus = {
   readonly lastError?: string;
 };
 
+export type WindowMode = {
+  readonly maximized: boolean;
+  readonly fullscreen: boolean;
+};
+
 /**
  * Compact-mode window request. When `compact` is true the main process shrinks
  * the window to the given content size and shifts it by `offsetX`/`offsetY` so
@@ -162,6 +177,12 @@ export type SetCompactWindowRequest =
     };
 
 export type Sc2AssistantBridge = {
+  readonly feedback?: import("./feedback.js").FeedbackBridge;
+  readonly strategy?: import("./strategy-tags.js").TagBridge;
+  readonly updates?: import("./updates.js").UpdateBridge;
+  readonly notebook?: import("./notebook.js").NotebookBridge;
+  readonly editOpponentNote?: (request: EditOpponentNoteRequest) => Promise<AddOpponentNoteResponse>;
+  readonly analysis?: import("./analysis.js").AnalysisBridge;
   readonly version: string;
   readonly getAppVersion: () => Promise<AppVersionResponse>;
   readonly getDiagnostics: () => Promise<RendererDiagnosticsResponse>;
@@ -188,6 +209,9 @@ export type Sc2AssistantBridge = {
   readonly stopReplayWatcher: () => Promise<ReplayWatcherStatus>;
   readonly getReplayWatcherStatus: () => Promise<ReplayWatcherStatus>;
   readonly minimizeWindow: () => Promise<void>;
+  readonly getWindowState?: () => Promise<WindowMode>;
+  readonly toggleMaximizeWindow?: () => Promise<WindowMode>;
+  readonly toggleFullscreenWindow?: () => Promise<WindowMode>;
   readonly closeWindow: () => Promise<void>;
   readonly setCompactWindow: (request: SetCompactWindowRequest) => Promise<void>;
   readonly showOverlay: () => Promise<void>;
@@ -196,54 +220,6 @@ export type Sc2AssistantBridge = {
   readonly setOverlayPlacementMode: (enabled: boolean) => Promise<void>;
   readonly onVoiceSpeak: (listener: (event: VoiceSpeakEvent) => void) => () => void;
   readonly listAvailableVoices: () => Promise<ListAvailableVoicesResponse>;
-  readonly getObsOverlayInfo?: () => Promise<ObsOverlayInfo>;
-  readonly configureObsOverlay?: (request: ConfigureObsOverlayRequest) => Promise<ObsOverlayInfo>;
-  readonly openObsOverlayPreview?: () => Promise<void>;
-  readonly getSmartOverlaySettings?: () => Promise<SmartOverlaySettingsInfo>;
-  readonly saveSmartOverlayDraft?: (request: SmartOverlayDraftRequest) => Promise<SmartOverlaySettingsInfo>;
-  readonly applySmartOverlay?: (request: { readonly revision: number }) => Promise<SmartOverlaySettingsInfo>;
-  readonly chooseSmartOverlayImage?: (request: { readonly revision: number; readonly mode: SmartOverlayPhase }) => Promise<SmartOverlaySettingsInfo | null>;
-  readonly getPostmatchStatus?: () => Promise<PostmatchStatus>;
-  readonly preparePostmatch?: (request: { readonly matchId: string }) => Promise<PostmatchStatus>;
-  readonly choosePostmatchReplay?: () => Promise<PostmatchStatus | null>;
-};
-
-export type PostmatchStatus = { readonly status: "empty" | "processing" | "ready" | "error"; readonly id?: string; readonly matchId?: string | null; readonly error?: string; readonly errorCode?: string; readonly startedAt?: number; readonly available: boolean; readonly visible: boolean };
-export type MenuWidgetKind = "fountain" | "battle_map" | "armies" | "heroes";
-export type MenuWidgetPlacement = { readonly enabled: boolean; readonly x: number; readonly y: number; readonly w: number; readonly h: number };
-export type MenuWidgetLayout = { readonly columns: 32; readonly rows: 64; readonly widgets: Readonly<Record<MenuWidgetKind, MenuWidgetPlacement>> };
-
-export type SmartOverlayPhase = "menu" | "loading" | "game" | "pause";
-export type SmartOverlayImage = {
-  readonly id: string;
-  readonly mime: string;
-  readonly width: number;
-  readonly height: number;
-  readonly animated: boolean;
-  readonly url: string;
-  readonly posterUrl?: string;
-  readonly name?: string;
-};
-export type SmartOverlayMode = { readonly enabled: boolean; readonly image?: SmartOverlayImage | null };
-export type SmartOverlayConfig = { readonly enabled: boolean; readonly modes: Readonly<Record<SmartOverlayPhase, SmartOverlayMode>>; readonly menuLayout?: MenuWidgetLayout };
-export type SmartOverlaySettingsInfo = { readonly revision: number; readonly appliedRevision: number; readonly draft: SmartOverlayConfig; readonly applied: SmartOverlayConfig };
-export type SmartOverlayDraftRequest = SmartOverlayConfig & { readonly revision: number };
-
-export type ObsOverlayInfo = {
-  readonly running: boolean;
-  readonly url?: string;
-  readonly error?: string;
-  readonly width: number;
-  readonly height: number;
-  readonly enabled: boolean;
-  readonly position: OverlayPosition;
-};
-
-export type ConfigureObsOverlayRequest = {
-  readonly enabled: boolean;
-  readonly position: OverlayPosition;
-  readonly width?: number;
-  readonly height?: number;
 };
 
 export type ListAvailableVoicesResponse = {

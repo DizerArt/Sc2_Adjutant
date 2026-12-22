@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { UpdateOpponentProfile } from "../../../src/application/use-cases/update-opponent-profile.js";
 import {
+  enrichOpponentFromCandidate,
   MAX_OPPONENT_STRATEGY_TAG_LENGTH,
   MAX_OPPONENT_STRATEGY_TAGS,
   type Opponent
@@ -74,6 +75,22 @@ describe("UpdateOpponentProfile", () => {
 
     expect(result.opponent.raceProfiles?.Terran?.strategyTags).toEqual(["macro"]);
     expect(result.opponent.raceProfiles?.Zerg?.strategyTags).toEqual(["cheese", "aggressive"]);
+  });
+
+  it("keeps the active race's manual and confirmed replay tags when editing MMR or looking up a new match", async () => {
+    const base = opponent({
+      race: "Terran", strategyTags: ["keep, comma"],
+      raceProfiles: { Zerg: { strategyTags: ["@fastThird"], updatedAt: "2026-05-01T00:00:00.000Z" } },
+    });
+    const profiles = new UpdateOpponentProfile(new InMemoryOpponentRepository([base]));
+    const edited = await profiles.execute({ opponentId: base.id, race: "Zerg", mmrAtLastMatch: 4350 });
+    expect(edited.opponent.strategyTags).toEqual(["@fastThird"]);
+    expect(edited.opponent.raceProfiles?.Terran?.strategyTags).toEqual(["keep, comma"]);
+    const candidate = { source: "test", nickname: "Base", race: "Zerg", aliases: [], confidenceScore: 0.9 } as const;
+    const enriched = enrichOpponentFromCandidate(edited.opponent, candidate, undefined, "Terran");
+    expect(enriched.strategyTags).toEqual(["keep, comma"]);
+    expect(enriched.raceProfiles?.Zerg?.strategyTags).toEqual(["@fastThird"]);
+    expect(enrichOpponentFromCandidate(base, candidate, undefined, "Protoss").strategyTags).toEqual([]);
   });
 
   it("caps manually edited strategy tags to the card limits", async () => {

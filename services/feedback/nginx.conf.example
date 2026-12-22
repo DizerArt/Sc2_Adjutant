@@ -1,0 +1,12 @@
+# Add to an existing HTTPS server block for the feedback hostname.
+# The container is published only on the VM's loopback in --proxy mode.
+location ~ ^/(v1/feedback|healthz)$ {
+    client_max_body_size 1536k;
+    proxy_request_buffering off;
+    proxy_http_version 1.1;
+    client_body_timeout 15s;
+    access_log off;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header Host $host;
+    proxy_pass http://127.0.0.1:18080;
+}

@@ -9,6 +9,7 @@ const NO_DRAG = [
 type DragElement = { closest(selector: string): unknown; parentElement?: unknown };
 export type DragMouseEvent = {
   readonly target: unknown;
+  readonly detail?: number;
   readonly button: number;
   readonly defaultPrevented: boolean;
   readonly altKey?: boolean;
@@ -52,7 +53,7 @@ export function installDragRegions(
   let disposed = false;
   let pending = false;
   const onMouseDown = (event: DragMouseEvent) => {
-    if (disposed || pending || event.defaultPrevented || event.button !== 0 ||
+    if (disposed || pending || event.defaultPrevented || event.button !== 0 || event.detail === 2 ||
         event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
         !isWindowDragTarget(event.target)) return;
     event.preventDefault();

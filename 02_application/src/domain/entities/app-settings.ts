@@ -6,7 +6,7 @@ import {
 } from "./voice-settings.js";
 
 export type AppRegion = "us" | "eu" | "kr" | "cn" | "unknown";
-export type AppLanguage = "en" | "ru";
+export type AppLanguage = "en" | "ru" | "de";
 
 export const OVERLAY_POSITIONS = [
   "top-left",
@@ -46,6 +46,10 @@ export type AppSettings = {
   readonly region: AppRegion;
   readonly defaultRace: Race;
   readonly replayDirectory?: string;
+  /** Compose-only. Existing profiles default to on. */
+  readonly autoRefinePositions?: boolean;
+  /** Missing in profiles saved before automatic navigation became optional. */
+  readonly autoSwitchToCurrentMatch?: boolean;
   readonly pollingIntervalMs: number;
   readonly externalSourcesEnabled: boolean;
   readonly externalSources: ExternalSourceSettings;
@@ -71,6 +75,7 @@ export function defaultAppSettings(now = new Date().toISOString()): AppSettings 
     region: "unknown",
     defaultRace: "Unknown",
     pollingIntervalMs: 1000,
+    autoSwitchToCurrentMatch: true,
     externalSourcesEnabled: true,
     externalSources: defaultExternalSourceSettings(),
     overlayEnabled: false,
@@ -109,7 +114,7 @@ export function normalizeOverlayCustomPosition(value: unknown): OverlayCustomPos
 }
 
 export function normalizeLanguage(value: unknown): AppLanguage {
-  return value === "ru" ? "ru" : "en";
+  return value === "ru" || value === "de" ? value : "en";
 }
 
 export function updateAppSettings(
@@ -124,6 +129,7 @@ export function updateAppSettings(
     defaultRace: normalizeRace(input.defaultRace ?? current.defaultRace),
     replayDirectory: normalizeOptionalString(input.replayDirectory ?? current.replayDirectory),
     pollingIntervalMs: normalizePollingInterval(input.pollingIntervalMs ?? current.pollingIntervalMs),
+    autoSwitchToCurrentMatch: input.autoSwitchToCurrentMatch ?? current.autoSwitchToCurrentMatch ?? true,
     externalSourcesEnabled: input.externalSourcesEnabled ?? current.externalSourcesEnabled,
     externalSources: normalizeExternalSourceSettings(current.externalSources, input.externalSources),
     overlayEnabled: input.overlayEnabled ?? current.overlayEnabled,

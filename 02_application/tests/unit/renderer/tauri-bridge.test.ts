@@ -15,12 +15,21 @@ function transportFor(invoke = vi.fn(async () => ({ ok: true }))) {
 }
 
 describe("Tauri renderer bridge", () => {
-  it("opens replay selection without accepting or exposing a filesystem path", async () => {
-    const invoke = vi.fn(async () => null);
-    const bridge = createTauriBridge({ invoke, listen: vi.fn(async () => vi.fn()) } as unknown as DesktopTransport);
-    expect(await bridge.choosePostmatchReplay!()).toBeNull();
-    expect(invoke).toHaveBeenCalledExactlyOnceWith("choosePostmatchReplay", null);
+  it("separates local observations from explicit paid suggestions and update installation", async () => {
+    const invoke = vi.fn(async () => ({ ok: true }));
+    const bridge = createTauriBridge(transportFor(invoke));
+    const game = { matchId: "m", opponentId: "o", race: "Zerg" } as const;
+    await bridge.strategy!.local(game);
+    expect(invoke.mock.calls).toEqual([["replayTags", game]]);
+    await bridge.strategy!.suggest(game, "de", "test-model");
+    await bridge.updates!.check(false);
+    await bridge.updates!.check(true);
+    expect(invoke.mock.calls.slice(1)).toEqual([
+      ["suggestTags", { ...game, language: "de", model: "test-model" }],
+      ["composeUpdate", { install: false }], ["composeUpdate", { install: true }]
+    ]);
   });
+
   it("preserves exact request DTOs and forwards each command through the bounded dispatcher", async () => {
     const invoke = vi.fn(async () => ({ ok: true }));
     const bridge = createTauriBridge(transportFor(invoke));
@@ -28,10 +37,11 @@ describe("Tauri renderer bridge", () => {
       "getAppVersion", "getDiagnostics", "getSettings", "listOpponents", "listMatches",
       "openLocalStorage", "clearStats", "rebuildStats", "startMonitoring", "stopMonitoring",
       "getMonitoringStatus", "startReplayWatcher", "stopReplayWatcher", "getReplayWatcherStatus",
+      "getWindowState", "toggleMaximizeWindow", "toggleFullscreenWindow",
       "minimizeWindow", "closeWindow", "showOverlay", "hideOverlay", "listAvailableVoices"
     ] as const;
     for (const command of parameterless) {
-      await bridge[command]();
+      await bridge[command]!();
       expect(invoke).toHaveBeenLastCalledWith(command, null);
     }
     const requests: Record<string, unknown> = {
@@ -42,7 +52,7 @@ describe("Tauri renderer bridge", () => {
       listOpponentCandidates: { opponentId: "opponent-1" },
       getMatchDetails: { matchId: "match-1" },
       toggleMatchFavorite: { matchId: "match-1" },
-      revealReplay: { replayPath: "C:\\игры\\test.SC2Replay" },
+      revealReplay: { matchId: "match-1", replayPath: "C:\\игры\\test.SC2Replay" },
       syncReplays: { mode: "partial", limit: 25 },
       setCompactWindow: { compact: true, offsetX: 3, offsetY: 5, width: 400, height: 220 }
     };
@@ -55,6 +65,62 @@ describe("Tauri renderer bridge", () => {
     await bridge.setOverlayPlacementMode(true);
     expect(invoke).toHaveBeenLastCalledWith("setOverlayPlacementMode", { enabled: true });
     expect(Object.isFrozen(bridge)).toBe(true);
+  });
+
+  it("keeps local replay and coach requests separate from settings and never accepts a source path or prompt", async () => {
+    const invoke = vi.fn(async () => ({ ok: true }));
+    const analysis = createTauriBridge(transportFor(invoke)).analysis!;
+    await analysis.latest();
+    await analysis.choose();
+    await analysis.prepare("match-1");
+    await analysis.status();
+    await analysis.data("selected");
+    await analysis.map("png-sha");
+    await analysis.cache();
+    await analysis.clearCache("coach");
+    await analysis.positionStatus("selected");
+    await analysis.refinePositions("selected");
+    await analysis.cancelPositions("selected");
+    await analysis.positions("selected");
+    await analysis.keyStatus();
+    await analysis.saveKey("dummy");
+    await analysis.saveCoachPreferences("gpt-6.1-terra", "ru");
+    await analysis.coachHistory("selected", 3, "ru");
+    await analysis.previewCoach("selected", 3, "ru", "gpt-6-luna");
+    await analysis.coach("selected", 3, "ru", "gpt-6-luna");
+    await analysis.removeKey();
+    expect(invoke.mock.calls).toEqual([
+      ["prepareLatestAnalysis", null], ["chooseAnalysisReplay", null], ["preparePostmatch", { matchId: "match-1" }],
+      ["getPostmatchStatus", null], ["getAnalysisData", { id: "selected" }],
+      ["analysis_map", { hash: "png-sha" }],
+      ["analysisCache", null], ["clearAnalysisCache", "coach"],
+      ["positionStatus", { id: "selected" }], ["refinePositions", { id: "selected" }],
+      ["cancelPositions", { id: "selected" }], ["analysis_positions", { id: "selected" }],
+      ["coachKeyStatus", null], ["saveCoachKey", "dummy"],
+      ["saveCoachPreferences", { model: "gpt-6.1-terra", language: "ru" }],
+      ["coachHistory", { id: "selected", pid: 3, language: "ru" }],
+      ["previewCoach", { id: "selected", pid: 3, language: "ru", model: "gpt-6-luna" }],
+      ["requestCoach", { id: "selected", pid: 3, language: "ru", model: "gpt-6-luna" }], ["removeCoachKey", null],
+    ]);
+  });
+
+  it("keeps secret writes separate from model choice, probes and local usage reads", async () => {
+    const invoke = vi.fn(async () => ({ ok: true }));
+    const analysis = createTauriBridge(transportFor(invoke)).analysis!;
+    const route = "openrouter:anthropic/claude-sonnet-5.5";
+    const tagModel = "gemini:gemini-3.8-flash";
+    await analysis.saveKey("fake", "openrouter");
+    await analysis.checkKey("openrouter");
+    await analysis.refreshRouterModels();
+    await analysis.saveCoachPreferences(route, "de", tagModel);
+    await analysis.coachUsage("month");
+    await analysis.removeKey("openrouter");
+    expect(invoke.mock.calls).toEqual([
+      ["saveCoachKey", { provider: "openrouter", key: "fake" }],
+      ["checkCoachKey", "openrouter"], ["refreshRouterModels", null],
+      ["saveCoachPreferences", { model: route, language: "de", tagModel }],
+      ["coachUsage", "month"], ["removeCoachKey", "openrouter"],
+    ]);
   });
 
   it("delivers native command errors to existing renderer error handling", async () => {

@@ -16,12 +16,16 @@ import {
 
 describe("voice-settings", () => {
   describe("defaultVoiceSettings", () => {
-    it("starts disabled with English-only defaults", () => {
+    it("starts disabled with all three languages ready", () => {
       const defaults = defaultVoiceSettings();
       expect(defaults.enabled).toBe(false);
       expect(defaults.provider).toBe("piper");
       expect(defaults.voiceEn).toBe(DEFAULT_VOICE_EN);
-      expect(defaults.voiceEn).toBe("en_US-glados");
+      expect(defaults.voiceEn).toBe("en_US-amy-medium");
+      expect(defaults.voiceRu).toBe("ru_RU-natasha-medium");
+      expect(defaults.voiceDe).toBe("de_DE-kerstin-medium");
+      expect(defaults.languageMode).toBe("auto");
+      expect(defaults.adjutantMix).toBe(0.7);
       expect(defaults.speakingRate).toBe(1);
       expect(defaults.volume).toBeGreaterThan(0);
       expect(defaults.announceOnLaunch).toBe(true);
@@ -47,6 +51,13 @@ describe("voice-settings", () => {
     it("accepts known English voice ids", () => {
       expect(normalizePiperVoiceId("en_US-glados", DEFAULT_VOICE_EN)).toBe("en_US-glados");
       expect(normalizePiperVoiceId("en_US-amy-medium", DEFAULT_VOICE_EN)).toBe("en_US-amy-medium");
+    });
+
+    it("keeps English and Russian models in separate slots", () => {
+      expect(normalizePiperVoiceId("ru_RU-irina-medium", "ru_RU-natasha-medium")).toBe("ru_RU-irina-medium");
+      expect(normalizePiperVoiceId("en_US-glados", "ru_RU-irina-medium")).toBe("ru_RU-irina-medium");
+      const legacy = normalizeVoiceSettings({ enabled: true, voiceEn: "en_US-glados", voiceRu: "xenia" as never });
+      expect(legacy).toMatchObject({ voiceEn: "en_US-glados", voiceRu: "ru_RU-natasha-medium", languageMode: "auto", enabled: true });
     });
 
     it("uses fallback for unknown or removed ids", () => {
@@ -111,8 +122,11 @@ describe("voice-settings", () => {
   });
 
   describe("voiceIdLanguage", () => {
-    it("maps bundled voices to English", () => {
+    it("maps bundled voices to their native language", () => {
       expect(voiceIdLanguage("en_US-glados")).toBe("en");
+      expect(voiceIdLanguage("de_DE-kerstin-medium")).toBe("de");
+      expect(voiceIdLanguage("ru_RU-irina-medium")).toBe("ru");
+      expect(voiceIdLanguage("ru_RU-natasha-medium")).toBe("ru");
       expect(voiceIdLanguage("en_US-amy-medium")).toBe("en");
     });
   });

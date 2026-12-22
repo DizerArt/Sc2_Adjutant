@@ -1,10 +1,10 @@
 import {describe,expect,it} from 'vitest';
-import {parseMapBackground} from '../../../src/renderer/postmatch/postmatch-session.js';
+import {parseMapBackground} from '../../../src/renderer/postmatch/postmatch-data.js';
 import {terrainCaption,terrainGeometry} from '../../../src/renderer/postmatch/replay-story-scene.mjs';
 import {mapPoint} from '../../../src/renderer/postmatch/replay-story.mjs';
 
 const mapSha='a'.repeat(64),imageSha='b'.repeat(64);
-const background=()=>({status:'ready',map_sha256:mapSha,image_sha256:imageSha,source_kind:'editor-export',url:`/api/overlay/maps/${imageSha}/image`,image_size:[1000,500],bounds:{min_x:20,min_y:40,max_x:220,max_y:140},registration:{accuracy:'approximate'},path:'C:/private/map.png'});
+const background=()=>({status:'ready',map_sha256:mapSha,image_sha256:imageSha,source_kind:'editor-export',image_size:[1000,500],bounds:{min_x:20,min_y:40,max_x:220,max_y:140},registration:{accuracy:'approximate'},path:'C:/private/map.png'});
 
 describe('postmatch local map backgrounds',()=>{
   it('accepts a content-addressed native map and exports only display metadata',()=>{
@@ -15,8 +15,8 @@ describe('postmatch local map backgrounds',()=>{
   });
   it('rejects remote, mismatched, malformed and distorted terrain without breaking schematic fallback',()=>{
     for(const change of [
-      {url:'https://remote.invalid/map.png'}, {url:`//remote.invalid/api/overlay/maps/${imageSha}/image`},
-      {url:`/api/overlay/maps/${'c'.repeat(64)}/image`}, {url:`/api/overlay/maps/${imageSha}/image?path=C:/private`},
+      {url:'https://remote.invalid/map.png'}, {url:'file:///C:/private/map.png'},
+      {image_sha256:'../../example'}, {map_sha256:'invalid'},
       {image_size:[0,500]},{image_size:[1000,1000]},{image_size:[4097,2048]},
       {bounds:{min_x:0,min_y:0,max_x:Infinity,max_y:100}}, {bounds:{min_x:220,min_y:40,max_x:20,max_y:140}},
       {source_kind:'file'},{registration:{accuracy:'invented'}},

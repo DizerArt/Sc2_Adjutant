@@ -41,28 +41,20 @@ struct Inner {
     monitoring: Mutex<Value>,
     watcher: Mutex<Value>,
     monitor_task: Mutex<Option<JoinHandle<()>>>,
-    smart_task: Mutex<Option<JoinHandle<()>>>,
     watcher_task: Mutex<Option<JoinHandle<()>>>,
     autostart_task: Mutex<Option<JoinHandle<()>>>,
     voice_task: Mutex<Option<JoinHandle<()>>>,
     announced_session: Mutex<Option<String>>,
     poller: Mutex<SessionTracker>,
-    smart_phase: Mutex<crate::smart_phase::PhaseTracker>,
     sync_in_flight: std::sync::atomic::AtomicBool,
     postmatch_generation: Mutex<u64>,
     postmatch_task: Mutex<Option<JoinHandle<()>>>,
     postmatch: Mutex<Value>,
-    last_live_replay: Mutex<Option<LiveReplayContext>>,
+    #[cfg(windows)]
+    positions: crate::motion::Service,
+    #[cfg(windows)]
+    auto_watch: Mutex<Option<crate::motion::AutoWatch>>,
 }
-#[derive(Clone)]
-struct LiveReplayContext {
-    names: Vec<String>,
-    seconds: f64,
-    menu_samples: u32,
-    ended_at: Option<std::time::Instant>,
-    candidates: HashSet<PathBuf>,
-}
-
 #[derive(Clone)]
 pub struct Runtime {
     pub operation_gate: Arc<tokio::sync::Mutex<()>>,
@@ -79,7 +71,7 @@ impl Runtime {
     pub fn new(store: Arc<Store>, replay: ReplayRunner, events: EventSink) -> Result<Self, String> {
         let latest = store.postmatch_latest()?;
         let postmatch = if latest["id"].as_str().is_some_and(|s| s.len() == 64) {
-            json!({"status":"ready","id":latest["id"],"matchId":latest["matchId"],"startedAt":latest["startedAt"],"automatic":latest["automatic"]==true})
+            json!({"status":"ready","id":latest["id"],"matchId":latest["matchId"],"startedAt":latest["startedAt"]})
         } else {
             json!({"status":"empty"})
         };
@@ -106,18 +98,19 @@ impl Runtime {
                 monitoring: Mutex::new(json!({"running":false})),
                 watcher: Mutex::new(json!({"running":false})),
                 monitor_task: Mutex::new(None),
-                smart_task: Mutex::new(None),
                 watcher_task: Mutex::new(None),
                 autostart_task: Mutex::new(None),
                 voice_task: Mutex::new(None),
                 announced_session: Mutex::new(None),
                 poller: Mutex::new(SessionTracker::default()),
-                smart_phase: Mutex::new(crate::smart_phase::PhaseTracker::default()),
                 sync_in_flight: std::sync::atomic::AtomicBool::new(false),
                 postmatch_generation: Mutex::new(0),
                 postmatch_task: Mutex::new(None),
                 postmatch: Mutex::new(postmatch),
-                last_live_replay: Mutex::new(None),
+                #[cfg(windows)]
+                positions: crate::motion::Service::default(),
+                #[cfg(windows)]
+                auto_watch: Mutex::new(None),
             }),
         })
     }
@@ -139,21 +132,48 @@ impl Runtime {
             "getReplayWatcherStatus" => Ok(self.watcher_status()),
             "getDiagnostics" => self.diagnostics().await,
             "getMatchDetails" => self.match_details(payload).await,
+            #[cfg(any(feature = "desktop", test))]
+            "matchBuilds" => self.match_builds(payload).await,
             "syncReplays" => self.sync_replays(payload).await,
             "clearStats" => {
                 let _gate = self.operation_gate.lock().await;
                 self.cancel_postmatch(true);
+                #[cfg(windows)]
+                if self.clear_position_cache().is_err() {
+                    return Some(Err("position_cache".into()));
+                }
                 self.store.handle("clearStats", payload)
             }
-            "getPostmatchStatus" => Ok(self.postmatch_status(false)),
-            "getPostmatchData" => self.postmatch_data(false).map(|v| v.unwrap_or(Value::Null)),
+            "getPostmatchStatus" => Ok(self.postmatch_status()),
+            "getPostmatchData" => self.postmatch_data().map(|v| v.unwrap_or(Value::Null)),
+            "getAnalysisData" => {
+                self.analysis_data(payload["id"].as_str().unwrap_or_default())
+                    .await
+            }
+            "prepareLatestAnalysis" => {
+                if !payload.is_null() {
+                    Err("Unexpected parameters for latest replay".into())
+                } else {
+                    let _gate = self.operation_gate.lock().await;
+                    let runtime = self.clone();
+                    tokio::task::spawn_blocking(move || runtime.prepare_latest_analysis())
+                        .await
+                        .unwrap_or_else(|_| Err("replay_missing".into()))
+                }
+            }
             "preparePostmatch" => {
                 if payload.as_object().is_none_or(|p| p.len() != 1)
                     || !payload["matchId"].is_string()
                 {
                     Err("Choose a saved match for post-match analysis".into())
                 } else {
-                    self.prepare_postmatch(payload["matchId"].as_str().unwrap(), false)
+                    let _gate = self.operation_gate.lock().await;
+                    let runtime = self.clone();
+                    tokio::task::spawn_blocking(move || {
+                        runtime.prepare_postmatch(payload["matchId"].as_str().unwrap())
+                    })
+                    .await
+                    .unwrap_or_else(|_| Err("replay_missing".into()))
                 }
             }
             _ => return None,
@@ -197,7 +217,7 @@ impl Runtime {
         Ok(())
     }
 
-    fn configured_replay_directory(&self, settings: &Value) -> Option<PathBuf> {
+    pub(crate) fn configured_replay_directory(&self, settings: &Value) -> Option<PathBuf> {
         self.review_replays
             .clone()
             .or_else(|| replay_directory(settings))
@@ -205,12 +225,24 @@ impl Runtime {
 
     fn validate_review_replay(&self, path: &Path) -> Result<(), String> {
         if let Some(root) = &self.review_replays
-            && (!path.starts_with(root)
+            && (!crate::replay::standard_path(path).starts_with(crate::replay::standard_path(root))
                 || !path.canonicalize().is_ok_and(|file| file.starts_with(root)))
         {
             return Err("Visual review reads only its own replay fixtures".into());
         }
         Ok(())
+    }
+
+    #[cfg(any(feature = "desktop", test))]
+    pub(crate) fn history_replay(&self, request: &Value) -> Result<PathBuf, String> {
+        let id = request["matchId"].as_str().ok_or("replay_missing")?;
+        let record = self.store.record("matches", id)?.ok_or("replay_missing")?;
+        let path = crate::reveal::saved_path(&record, request)?;
+        self.validate_review_replay(&path)?;
+        let directory = self.configured_replay_directory(&self.store.settings()?);
+        let file = crate::reveal::locate(&path, directory.as_deref())?;
+        self.validate_review_replay(&file)?;
+        Ok(file)
     }
 
     pub fn monitoring_status(&self) -> Value {
@@ -228,7 +260,7 @@ impl Runtime {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
-    pub fn postmatch_status(&self, preview: bool) -> Value {
+    pub fn postmatch_status(&self) -> Value {
         let mut status = self
             .inner
             .postmatch
@@ -236,19 +268,11 @@ impl Runtime {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         status["available"] = json!(status["status"] == "ready");
-        status["visible"] = json!(
-            status["status"] == "ready"
-                && (preview
-                    || self
-                        .store
-                        .settings()
-                        .is_ok_and(|s| crate::postmatch::visible(&s, &self.monitoring_status())))
-        );
         status
     }
-    pub fn postmatch_data(&self, preview: bool) -> Result<Option<Value>, String> {
-        let status = self.postmatch_status(preview);
-        if status["visible"] != true {
+    pub fn postmatch_data(&self) -> Result<Option<Value>, String> {
+        let status = self.postmatch_status();
+        if status["available"] != true {
             return Ok(None);
         }
         let id = status["id"]
@@ -265,24 +289,149 @@ impl Runtime {
         facts["startedAt"] = status["startedAt"].clone();
         Ok(Some(facts))
     }
-    fn cancel_postmatch(&self, clear: bool) {
-        self.cancel_postmatch_owned(clear, false);
+    #[cfg(all(windows, feature = "desktop"))]
+    pub(crate) fn feedback_source(&self, id: &str) -> Option<PathBuf> {
+        let current = self.postmatch_status();
+        if current["status"] != "ready" || current["id"] != id {
+            return None;
+        }
+        self.inner.positions.selected_source(id)
     }
-    fn cancel_postmatch_owned(&self, clear: bool, automatic_only: bool) {
+    pub async fn analysis_data(&self, id: &str) -> Result<Value, String> {
+        if id.is_empty() || self.postmatch_status()["id"] != id {
+            return Err("replay_changed".into());
+        }
+        let runtime = self.clone();
+        let data = tokio::task::spawn_blocking(move || {
+            runtime
+                .postmatch_data()?
+                .map(crate::analysis::project)
+                .ok_or_else(|| "replay_changed".to_string())
+        })
+        .await
+        .map_err(|_| "analysis_failed")?
+        .map_err(|_| "analysis_failed")?;
+        if data["id"] != id || self.postmatch_status()["id"] != id {
+            return Err("replay_changed".into());
+        }
+        Ok(data)
+    }
+    #[cfg(windows)]
+    pub fn position_command(&self, command: &str, id: &str) -> Result<Value, String> {
+        // Serialise selection/start so a late click cannot start or publish data
+        // for the previous game when a different replay is being opened.
+        let _guard = self
+            .inner
+            .postmatch_generation
+            .lock()
+            .map_err(|_| "replay_changed")?;
+        let current = self.postmatch_status();
+        if self
+            .inner
+            .shutting_down
+            .load(std::sync::atomic::Ordering::SeqCst)
+            || current["status"] != "ready"
+            || current["id"] != id
+            || id.len() != 64
+        {
+            return Err("replay_changed".into());
+        }
+        let positions = &self.inner.positions;
+        match command {
+            "refinePositions" => {
+                let linked = current["matchId"]
+                    .as_str()
+                    .and_then(|match_id| self.store.record("matches", match_id).ok().flatten())
+                    .and_then(|record| record["replayPath"].as_str().map(PathBuf::from))
+                    .filter(|p| {
+                        p.is_absolute()
+                            && self.validate_review_replay(p).is_ok()
+                            && crate::replay::validate_replay(p).is_ok()
+                    });
+                positions.start(
+                    self.store.clone(),
+                    self.replay.clone(),
+                    id.to_owned(),
+                    linked,
+                )?;
+            }
+            "cancelPositions" => positions.cancel(id),
+            "positionStatus" => {}
+            _ => return Err("unavailable".into()),
+        }
+        Ok(positions.status(self.store.root(), id))
+    }
+
+    #[cfg(windows)]
+    pub fn position_data(&self, id: &str) -> Result<Vec<u8>, String> {
+        if self.postmatch_status()["id"] != id {
+            return Err("replay_changed".into());
+        }
+        let result = crate::motion::load_cached(self.store.root(), id)?;
+        if self.postmatch_status()["id"] != id {
+            return Err("replay_changed".into());
+        }
+        Ok(result)
+    }
+
+    #[cfg(windows)]
+    pub fn position_cache_stats(&self) -> Result<Value, String> {
+        self.inner.positions.cache_stats(self.store.root())
+    }
+
+    #[cfg(windows)]
+    pub fn clear_position_cache(&self) -> Result<(), String> {
+        self.inner.positions.clear_cache(self.store.root())
+    }
+
+    // The existing replay watcher links matches only after the client API has
+    // responded. Refinement is independent: users can leave monitoring off,
+    // play offline or inspect another replay while a calculation finishes.
+    #[cfg(windows)]
+    pub(crate) fn apply_auto_refine_setting(&self) -> Result<(), String> {
+        let mut slot = self.inner.auto_watch.lock().map_err(|e| e.to_string())?;
+        let settings = self.store.settings()?;
+        let root = (self.network_enabled
+            && !self
+                .inner
+                .shutting_down
+                .load(std::sync::atomic::Ordering::SeqCst)
+            && settings["autoRefinePositions"] != false)
+            .then(|| self.configured_replay_directory(&settings))
+            .flatten();
+        match (&*slot, &root) {
+            (Some(current), Some(root)) if current.watches(root) => return Ok(()),
+            (None, None) => return Ok(()),
+            _ => {}
+        }
+        slot.take();
+        let generation = self.inner.positions.stop_automatic();
+        if let Some(root) = root {
+            *slot = Some(crate::motion::AutoWatch::start(
+                root,
+                self.inner.positions.clone(),
+                generation,
+                self.store.clone(),
+                self.replay.clone(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn cancel_postmatch(&self, clear: bool) {
         let mut slot = self
             .inner
             .postmatch_task
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if automatic_only && self.postmatch_status(true)["automatic"] != true {
-            return;
-        }
         let mut generation = self
             .inner
             .postmatch_generation
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         *generation = generation.wrapping_add(1);
+        #[cfg(windows)]
+        self.inner.positions.clear_selection();
         if let Some(task) = slot.take() {
             task.abort();
         }
@@ -295,7 +444,41 @@ impl Runtime {
             let _ = self.store.clear_postmatch_latest();
         }
     }
-    fn prepare_postmatch(&self, match_id: &str, automatic: bool) -> Result<Value, String> {
+    fn prepare_latest_analysis(&self) -> Result<Value, String> {
+        let settings = self.store.settings()?;
+        // Never discover the personal Accounts directory in the isolated smoke runtime.
+        let directory = if self.network_enabled || self.review_replays.is_some() {
+            self.configured_replay_directory(&settings)
+        } else {
+            settings["replayDirectory"].as_str().map(PathBuf::from)
+        };
+        let current = self.postmatch_status();
+        let Some(game) =
+            crate::latest_replay::resolve(self.store.records("matches")?, directory.as_deref())
+        else {
+            return Ok(current);
+        };
+        self.validate_review_replay(&game.path)?;
+        let link = game.link;
+        // Preserve the playhead, selected panel and active position job on a
+        // trip to Settings. An outdated tracker still needs a one-time decode.
+        if current["status"] == "ready"
+            && current["matchId"].as_str() == link.as_ref().map(|(id, _)| id.as_str())
+            && let Some(id) = current["id"].as_str()
+            && crate::postmatch::fingerprint(&game.path).as_deref() == Ok(id)
+            && let Some(facts) = self.store.postmatch_facts(id)?
+            && crate::postmatch::tracker_current(&facts)
+        {
+            #[cfg(windows)]
+            self.inner.positions.select(id, &game.path);
+            return Ok(current);
+        }
+        let link = link
+            .as_ref()
+            .map(|(id, saved)| (id.as_str(), saved.clone()));
+        self.prepare_postmatch_source(link, game.path)
+    }
+    fn prepare_postmatch(&self, match_id: &str) -> Result<Value, String> {
         if self
             .inner
             .shutting_down
@@ -305,34 +488,31 @@ impl Runtime {
         }
         let record = self
             .store
-            .records("matches")?
-            .into_iter()
-            .find(|m| m["id"] == match_id)
-            .ok_or("Saved match was not found")?;
-        let path = record["replayPath"]
+            .record("matches", match_id)?
+            .ok_or("replay_missing")?;
+        let saved = record["replayPath"]
             .as_str()
             .filter(|p| !p.is_empty())
             .map(PathBuf::from)
-            .ok_or("This match has no linked replay")?;
-        self.prepare_postmatch_source(Some(match_id), path, automatic)
+            .ok_or("replay_missing")?;
+        self.validate_review_replay(&saved)?;
+        let directory = self.configured_replay_directory(&self.store.settings()?);
+        let path = crate::reveal::locate(&saved, directory.as_deref())?;
+        self.prepare_postmatch_source(Some((match_id, saved)), path)
     }
     /// Only the native file picker may provide this path; it never crosses renderer IPC.
     pub fn prepare_selected_postmatch(&self, selected: Option<&Path>) -> Result<Value, String> {
         match selected {
-            Some(path) => self.prepare_postmatch_source(None, path.to_path_buf(), false),
+            Some(path) => self.prepare_postmatch_source(None, path.to_path_buf()),
             None => Ok(Value::Null),
         }
     }
     fn prepare_postmatch_source(
         &self,
-        match_id: Option<&str>,
+        link: Option<(&str, PathBuf)>,
         path: PathBuf,
-        automatic: bool,
     ) -> Result<Value, String> {
-        // Background discovery must never replace an explicit selection or restart its clock.
-        if automatic && self.postmatch_status(true)["status"] != "empty" {
-            return Err("Post-match analysis already has an active selection".into());
-        }
+        let match_id = link.as_ref().map(|(id, _)| *id);
         if self
             .inner
             .shutting_down
@@ -346,18 +526,11 @@ impl Runtime {
         self.validate_review_replay(&path)?;
         crate::replay::validate_replay(&path)
             .map_err(|_| "The selected replay is unavailable or unsupported")?;
-        if automatic && !match_id.is_some_and(|id| self.auto_postmatch_eligible(id)) {
-            return Err("Automatic post-match identity is not confirmed".into());
-        }
         let mut slot = self
             .inner
             .postmatch_task
             .lock()
             .map_err(|e| e.to_string())?;
-        // Recheck under the task owner lock: an explicit request may have started during validation.
-        if automatic && self.postmatch_status(true)["status"] != "empty" {
-            return Err("Post-match analysis already has an active selection".into());
-        }
         let generation = {
             let mut value = self
                 .inner
@@ -365,39 +538,31 @@ impl Runtime {
                 .lock()
                 .map_err(|e| e.to_string())?;
             *value = value.wrapping_add(1);
+            #[cfg(windows)]
+            self.inner.positions.clear_selection();
+            *self.inner.postmatch.lock().map_err(|e| e.to_string())? =
+                json!({"status":"processing","matchId":match_id});
             *value
         };
         if let Some(task) = slot.take() {
             task.abort();
         }
-        *self.inner.postmatch.lock().map_err(|e| e.to_string())? =
-            json!({"status":"processing","matchId":match_id,"automatic":automatic});
         let runtime = self.clone();
         let match_id = match_id.map(str::to_string);
+        let saved = link.map(|(_, file)| file);
         *slot = Some(tokio::spawn(async move {
             let outcome = runtime
-                .produce_postmatch(match_id.as_deref(), &path, generation, automatic)
+                .produce_postmatch(match_id.as_deref(), saved.as_deref(), &path, generation)
                 .await;
             if let Err(error) = outcome {
-                runtime.publish_postmatch_failure(
-                    match_id.as_deref(),
-                    generation,
-                    automatic,
-                    &error,
-                );
+                runtime.publish_postmatch_failure(match_id.as_deref(), generation, &error);
             }
-            (runtime.events)("postmatch-updated", runtime.postmatch_status(false));
+            (runtime.events)("postmatch-updated", runtime.postmatch_status());
         }));
         drop(slot);
-        Ok(self.postmatch_status(false))
+        Ok(self.postmatch_status())
     }
-    fn publish_postmatch_failure(
-        &self,
-        match_id: Option<&str>,
-        generation: u64,
-        automatic: bool,
-        error: &str,
-    ) {
+    fn publish_postmatch_failure(&self, match_id: Option<&str>, generation: u64, error: &str) {
         let current = self
             .inner
             .postmatch_generation
@@ -413,61 +578,122 @@ impl Runtime {
             .inner
             .postmatch
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = json!({"status":"error","matchId":match_id,"automatic":automatic,"errorCode":code,"error":message});
+            .unwrap_or_else(|e| e.into_inner()) =
+            json!({"status":"error","matchId":match_id,"errorCode":code,"error":message});
     }
-    fn auto_postmatch_eligible(&self, match_id: &str) -> bool {
-        let status = self.monitoring_status();
-        if status["lastSavedMatchId"] != match_id
-            || self
-                .store
-                .settings()
-                .map_or(true, |s| !crate::postmatch::visible(&s, &status))
-        {
-            return false;
-        }
-        self.inner
-            .last_live_replay
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .is_some_and(|context| {
-                context.seconds > 120.
-                    && context.menu_samples >= 2
-                    && context.candidates.len() == 1
-                    && context
-                        .ended_at
-                        .is_some_and(|t| t.elapsed() <= Duration::from_secs(120))
-            })
-    }
-    async fn produce_postmatch(
+    // Reading evidence does not select a review, run SC2 or send a request.
+    #[cfg(any(feature = "desktop", test))]
+    pub(crate) async fn tag_evidence(
         &self,
-        match_id: Option<&str>,
-        path: &Path,
-        generation: u64,
-        automatic: bool,
-    ) -> Result<(), String> {
+        request: &Value,
+    ) -> Result<crate::coach::tags::Evidence, String> {
+        let match_id = request["matchId"].as_str().ok_or("replay_missing")?;
+        let opponent_id = request["opponentId"].as_str().ok_or("tags_changed")?;
+        let record = self
+            .store
+            .record("matches", match_id)?
+            .ok_or("replay_missing")?;
+        if record["opponentId"] != opponent_id || record["opponentRace"] != request["race"] {
+            return Err("tags_changed".into());
+        }
+        let opponent = self
+            .store
+            .record("opponents", opponent_id)?
+            .ok_or("tags_changed")?;
+        let settings = self.store.settings()?;
+        let runtime = self.clone();
+        let selection = json!({"matchId":match_id,"replayPath":record["replayPath"]});
+        let path = tokio::task::spawn_blocking(move || runtime.history_replay(&selection))
+            .await
+            .map_err(|_| "replay_missing")??;
+        let (id, facts) = self
+            .read_replay_facts(&path)
+            .await
+            .map_err(|_| "tags_unsupported")?;
+        tokio::task::spawn_blocking(move || {
+            if crate::postmatch::fingerprint(&path)? != id {
+                return Err("replay_changed".into());
+            }
+            crate::coach::tags::Evidence::build(
+                &facts,
+                &record,
+                &opponent,
+                settings["playerName"].as_str().unwrap_or_default(),
+            )
+        })
+        .await
+        .map_err(|_| "tags_unsupported")?
+    }
+
+    // Reading a build must never change the selected review, start SC2 or publish a replay.
+    #[cfg(any(feature = "desktop", test))]
+    async fn match_builds(&self, request: Value) -> Result<Value, String> {
+        let runtime = self.clone();
+        let path = tokio::task::spawn_blocking(move || runtime.history_replay(&request))
+            .await
+            .map_err(|_| "replay_missing")??;
+        let (id, facts) = self.read_replay_facts(&path).await?;
+        #[cfg(windows)]
+        let root = self.store.root().to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            if crate::postmatch::fingerprint(&path)? != id {
+                return Err("replay_changed".into());
+            }
+            #[cfg(windows)]
+            let cached = crate::motion::load_cached(&root, &id).ok();
+            #[cfg(not(windows))]
+            let cached: Option<Vec<u8>> = None;
+            crate::match_build::choices(&facts, cached.as_deref())
+        })
+        .await
+        .map_err(|_| "build_failed")?
+    }
+
+    async fn read_replay_facts(&self, path: &Path) -> Result<(String, Value), String> {
         let source = path.to_path_buf();
         let id = tokio::task::spawn_blocking(move || crate::postmatch::fingerprint(&source))
             .await
             .map_err(|e| format!("source: {e}"))?
             .map_err(|e| format!("source: {e}"))?;
-        let facts = match self
+        let cached = self
             .store
             .postmatch_facts(&id)
-            .map_err(|e| format!("cache: {e}"))?
-        {
+            .map_err(|e| format!("cache: {e}"))?;
+        let decode = || async {
+            let raw = self
+                .replay
+                .postmatch(path)
+                .await
+                .map_err(|e| format!("decode: {e}"))?;
+            crate::postmatch::sanitize(&raw, &id).map_err(|e| format!("projection: {e}"))
+        };
+        let facts = match cached {
+            None => decode().await?,
             Some(value) => {
-                crate::postmatch::sanitize(&value, &id).map_err(|e| format!("cache: {e}"))?
-            }
-            None => {
-                let decoded = self
-                    .replay
-                    .postmatch(path)
-                    .await
-                    .map_err(|e| format!("decode: {e}"))?;
-                crate::postmatch::sanitize(&decoded, &id).map_err(|e| format!("projection: {e}"))?
+                // Reopen the source once for newly decoded evidence (creation
+                // abilities in v2, player metrics in v3, production in v4,
+                // or an ambiguous balance patch in v5).
+                // Keep a usable legacy map if its decoder is no longer available.
+                if !crate::postmatch::tracker_current(&value)
+                    && let Ok(fresh) = decode().await
+                {
+                    fresh
+                } else {
+                    crate::postmatch::sanitize(&value, &id).map_err(|e| format!("cache: {e}"))?
+                }
             }
         };
+        Ok((id, facts))
+    }
+
+    async fn produce_postmatch(
+        &self,
+        match_id: Option<&str>,
+        saved: Option<&Path>,
+        path: &Path,
+        generation: u64,
+    ) -> Result<(), String> {
+        let (id, facts) = self.read_replay_facts(path).await?;
         if let Some(map_sha) = facts["map_sha256"].as_str() {
             let bank = self
                 .replay
@@ -504,57 +730,24 @@ impl Runtime {
         {
             return Err("Post-match analysis was cancelled".into());
         }
-        if automatic {
-            let match_id = match_id.ok_or("Automatic analysis requires a saved match")?;
-            if !self.auto_postmatch_eligible(match_id) {
-                return Err("Automatic replay identity is no longer confirmed".into());
-            }
-            let context = self
-                .inner
-                .last_live_replay
-                .lock()
-                .map_err(|e| e.to_string())?
-                .clone()
-                .ok_or("Live replay identity is unavailable")?;
-            if !context.candidates.contains(
-                &path
-                    .canonicalize()
-                    .map_err(|_| "Replay became unavailable")?,
-            ) {
-                return Err("Replay candidate identity changed".into());
-            }
-            let mut names = facts["players"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|p| p["name"].as_str().unwrap_or("").trim().to_lowercase())
-                .collect::<Vec<_>>();
-            names.sort();
-            let seconds = facts["game_seconds"].as_f64().unwrap_or(0.);
-            if names != context.names
-                || (seconds - context.seconds).abs() > 30f64.max(context.seconds * 0.1)
-            {
-                return Err("Replay roster or duration did not match the observed game".into());
-            }
-        }
         if let Some(match_id) = match_id {
             let linked = self
                 .store
-                .records("matches")?
-                .into_iter()
-                .find(|m| m["id"] == match_id)
+                .record("matches", match_id)?
                 .ok_or("Saved match was removed")?;
-            if linked["replayPath"].as_str().map(Path::new) != Some(path) {
+            if linked["replayPath"].as_str().map(Path::new) != saved {
                 return Err("The match replay link changed during analysis".into());
             }
         }
         let started_at = Utc::now().timestamp_millis() as f64 / 1000.;
-        let latest =
-            json!({"id":id,"matchId":match_id,"startedAt":started_at,"automatic":automatic});
+        let latest = json!({"id":id,"matchId":match_id,"startedAt":started_at});
         self.store
             .save_postmatch(&id, &facts, &latest)
             .map_err(|e| format!("storage: {e}"))?;
-        *self.inner.postmatch.lock().map_err(|e| e.to_string())? = json!({"status":"ready","id":id,"matchId":match_id,"startedAt":started_at,"automatic":automatic});
+        #[cfg(windows)]
+        self.inner.positions.select(&id, path);
+        *self.inner.postmatch.lock().map_err(|e| e.to_string())? =
+            json!({"status":"ready","id":id,"matchId":match_id,"startedAt":started_at});
         Ok(())
     }
 
@@ -579,18 +772,8 @@ impl Runtime {
             *generation = generation.wrapping_add(1);
             let mut status = self.inner.monitoring.lock().map_err(|e| e.to_string())?;
             status["running"] = json!(true);
-            status["smartPhase"] = json!("unknown");
-            if let Some(fields) = status.as_object_mut() {
-                fields.remove("smartSampleAt");
-            }
-            self.inner
-                .smart_phase
-                .lock()
-                .map_err(|e| e.to_string())?
-                .reset();
             *generation
         };
-        self.start_smart_sampling(generation)?;
         let runtime = self.clone();
         *task = Some(tokio::spawn(async move {
             loop {
@@ -634,21 +817,7 @@ impl Runtime {
         if let Some(task) = task.take() {
             task.abort();
         }
-        if let Some(task) = self
-            .inner
-            .smart_task
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-        {
-            task.abort();
-        }
         self.cancel_voice();
-        self.inner
-            .smart_phase
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .reset();
         self.inner
             .monitoring
             .lock()
@@ -671,10 +840,16 @@ impl Runtime {
         {
             return;
         }
+        #[cfg(windows)]
+        let _ = self.apply_auto_refine_setting();
         let runtime = self.clone();
         *slot = Some(tokio::spawn(async move {
             loop {
                 if runtime.read_game().await.is_ok() {
+                    // The player's Accounts directory may first appear after
+                    // the client was started. Do not reset a live watcher.
+                    #[cfg(windows)]
+                    let _ = runtime.apply_auto_refine_setting();
                     let _ = runtime.start_monitoring();
                     let _ = runtime.start_watcher();
                     break;
@@ -707,10 +882,29 @@ impl Runtime {
         }
         self.stop_monitoring();
         self.stop_watcher();
+        #[cfg(windows)]
+        {
+            self.inner
+                .auto_watch
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            self.inner.positions.stop_automatic();
+        }
         self.cancel_postmatch(false);
     }
 
     pub fn reload_settings(&self) -> Result<(), String> {
+        #[cfg(windows)]
+        if self
+            .inner
+            .autostart_task
+            .lock()
+            .map_err(|e| e.to_string())?
+            .is_some()
+        {
+            self.apply_auto_refine_setting()?;
+        }
         // Restart live polling so a request started with the previous user or
         // region cannot commit after Settings has been saved.
         let monitoring = self.monitoring_status()["running"] == true;
@@ -764,123 +958,6 @@ impl Runtime {
         session_from_payload(&self.read_sc2_document("game").await?, Utc::now())
     }
 
-    /// Artwork has its own owned read loop so slow identity/replay enrichment
-    /// cannot delay a loading cover or make a healthy SC2 sample look stale.
-    fn start_smart_sampling(&self, generation: u64) -> Result<(), String> {
-        let mut slot = self.inner.smart_task.lock().map_err(|e| e.to_string())?;
-        if let Some(previous) = slot.take() {
-            previous.abort();
-        }
-        let runtime = self.clone();
-        *slot = Some(tokio::spawn(async move {
-            loop {
-                let enabled = runtime
-                    .store
-                    .settings()
-                    .is_ok_and(|s| s["obsOverlay"]["smartApplied"]["enabled"] == true);
-                let sample = if enabled {
-                    match runtime.read_sc2_document("game").await {
-                        Ok(game) => runtime
-                            .read_sc2_document("ui")
-                            .await
-                            .ok()
-                            .map(|ui| (game, ui)),
-                        Err(_) => None,
-                    }
-                } else {
-                    None
-                };
-                let phase = match runtime.publish_smart_sample(generation, sample) {
-                    Ok(phase) => phase,
-                    Err(_) => break,
-                };
-                tokio::time::sleep(Duration::from_millis(if phase == "loading" {
-                    250
-                } else {
-                    1000
-                }))
-                .await;
-            }
-        }));
-        Ok(())
-    }
-
-    fn publish_smart_sample(
-        &self,
-        generation: u64,
-        sample: Option<(Value, Value)>,
-    ) -> Result<&'static str, String> {
-        let current = self
-            .inner
-            .monitor_generation
-            .lock()
-            .map_err(|e| e.to_string())?;
-        require_generation(*current, generation)?;
-        let mut status = self.inner.monitoring.lock().map_err(|e| e.to_string())?;
-        let mut tracker = self.inner.smart_phase.lock().map_err(|e| e.to_string())?;
-        let mut new_live_game = false;
-        let phase = if let Some((game, ui)) = sample {
-            let phase = tracker.observe(&game, &ui, std::time::Instant::now());
-            let mut context = self
-                .inner
-                .last_live_replay
-                .lock()
-                .map_err(|e| e.to_string())?;
-            if matches!(phase, "game" | "pause") && game["isReplay"] == false {
-                let mut names = game["players"]
-                    .as_array()
-                    .unwrap_or(&Vec::new())
-                    .iter()
-                    .filter_map(|p| p["name"].as_str())
-                    .map(|s| s.trim().to_lowercase())
-                    .collect::<Vec<_>>();
-                names.sort();
-                let seconds = game["displayTime"].as_f64().unwrap_or(0.);
-                new_live_game = context.as_ref().is_none_or(|c| {
-                    c.ended_at.is_some() || c.names != names || seconds + 5. < c.seconds
-                });
-                if new_live_game {
-                    *context = Some(LiveReplayContext {
-                        names,
-                        seconds,
-                        menu_samples: 0,
-                        ended_at: None,
-                        candidates: HashSet::new(),
-                    });
-                } else if let Some(context) = context.as_mut() {
-                    context.seconds = seconds;
-                    context.menu_samples = 0;
-                    context.ended_at = None;
-                }
-            } else if phase == "menu"
-                && let Some(context) = context.as_mut()
-            {
-                context.menu_samples = context.menu_samples.saturating_add(1);
-                context.ended_at.get_or_insert_with(std::time::Instant::now);
-            }
-            phase
-        } else {
-            tracker.reset();
-            "unknown"
-        };
-        status["smartPhase"] = json!(phase);
-        status["smartSampleAt"] = json!(crate::domain::now());
-        drop(tracker);
-        drop(status);
-        drop(current);
-        if new_live_game {
-            self.cancel_postmatch(true);
-        } else if phase == "menu"
-            && let Some(id) = self.monitoring_status()["lastSavedMatchId"].as_str()
-        {
-            let status = self.postmatch_status(false);
-            if status["status"] == "empty" {
-                let _ = self.prepare_postmatch(id, true);
-            }
-        }
-        Ok(phase)
-    }
-
     async fn poll_once(&self, generation: u64) -> Result<(), String> {
         let settings = self.store.settings()?;
         let session = self.read_game().await?;
@@ -907,8 +984,16 @@ impl Runtime {
             require_generation(*current, generation)?;
             let mut status = self.inner.monitoring.lock().map_err(|e| e.to_string())?;
             status["lastSampleAt"] = json!(crate::domain::now());
+            if session["isActive"] == true
+                && status["currentSession"]["id"] != session["id"]
+                && let Some(object) = status.as_object_mut()
+            {
+                object.remove("lastSavedMatchId");
+                object.remove("lastSavedAt");
+                object.remove("lastDetectedOpponent");
+            }
             status["currentSession"] = json!({
-                "active":session["isActive"],"mode":session["mode"],
+                "id":session["id"],"active":session["isActive"],"mode":session["mode"],
                 "detectedAt":session["detectedAt"],"players":session["players"]
             });
             if let Some(object) = status.as_object_mut() {
@@ -948,6 +1033,8 @@ impl Runtime {
             let mut status = self.inner.monitoring.lock().map_err(|e| e.to_string())?;
             status["lastDetectedOpponent"] = result["enrichedOpponent"]["nickname"].clone();
             status["lastSavedMatchId"] = result["match"]["id"].clone();
+            // The UI can poll currentSession before the enrichment transaction finishes.
+            status["lastSavedAt"] = session["detectedAt"].clone();
         }
         if !has_final_result(&session) {
             let age = session["startedAt"]
@@ -963,7 +1050,8 @@ impl Runtime {
                 self.schedule_voice(generation,session["id"].as_str().unwrap_or("").to_owned(),json!({"kind":"opponent","data":{
                     "nickname":nickname,"race":result["match"]["opponentRace"],"mmr":opponent["mmrAtLastMatch"],
                     "encounters":opponent["encounters"],"wins":opponent["wins"],"losses":opponent["losses"],
-                    "strategyTags":opponent["strategyTags"],"notes":opponent["notes"]
+                    "strategyTags":crate::domain::strategy_tags_for_race(opponent,crate::domain::race(&result["match"]["opponentRace"])),
+                    "notes":opponent["notes"]
                 }}));
             }
         }
@@ -1190,48 +1278,11 @@ impl Runtime {
             if let Some(object) = status.as_object_mut() {
                 object.remove("lastError");
             }
-            let linked = result["match"]["id"].as_str().map(str::to_string);
-            drop(status);
-            drop(current);
-            if linked.as_deref() == self.monitoring_status()["lastSavedMatchId"].as_str()
-                && linked.is_some()
-            {
-                let mut context = self
-                    .inner
-                    .last_live_replay
-                    .lock()
-                    .map_err(|e| e.to_string())?;
-                if let Some(context) = context.as_mut()
-                    && let Ok(path) = file.path.canonicalize()
-                {
-                    context.candidates.insert(path);
-                }
-            }
         }
-        self.reconcile_postmatch_candidates()?;
         match last_error {
             Some(error) => Err(error),
             None => Ok(()),
         }
-    }
-
-    fn reconcile_postmatch_candidates(&self) -> Result<(), String> {
-        let ambiguous = self
-            .inner
-            .last_live_replay
-            .lock()
-            .map_err(|e| e.to_string())?
-            .as_ref()
-            .is_some_and(|c| c.candidates.len() > 1);
-        if ambiguous {
-            // Uncertain automatic attribution does not invalidate a file the user selected.
-            self.cancel_postmatch_owned(true, true);
-        } else if let Some(id) = self.monitoring_status()["lastSavedMatchId"].as_str()
-            && self.postmatch_status(false)["status"] == "empty"
-        {
-            let _ = self.prepare_postmatch(id, true);
-        }
-        Ok(())
     }
 
     async fn domain_request(
@@ -1387,9 +1438,6 @@ impl Runtime {
             totals["processedCount"] = json!(totals["processedCount"].as_u64().unwrap_or(0) + 1);
             (self.events)("replays-sync-progress", totals.clone());
         }
-        if let Some(id) = self.monitoring_status()["lastSavedMatchId"].as_str() {
-            let _ = self.prepare_postmatch(id, true);
-        }
         Ok(totals)
     }
 
@@ -1398,19 +1446,13 @@ impl Runtime {
             .as_str()
             .filter(|s| !s.is_empty())
             .ok_or("Match id is required.")?;
-        let Some(record) = self
-            .store
-            .records("matches")?
-            .into_iter()
-            .find(|m| m["id"] == id)
-        else {
+        let Some(record) = self.store.record("matches", id)? else {
             return Ok(json!({"details":null}));
         };
-        let opponent = self
-            .store
-            .records("opponents")?
-            .into_iter()
-            .find(|o| o["id"] == record["opponentId"]);
+        let opponent = self.store.record(
+            "opponents",
+            record["opponentId"].as_str().unwrap_or_default(),
+        )?;
         let mut details = json!({"match":record,"opponent":opponent,"mapName":record["map"].as_str().unwrap_or("Unknown map"),
             "playedAt":record["playedAt"],"durationSeconds":record["durationSeconds"],"replayPath":record["replayPath"],
             "players":[],"graphs":[],"buildOrders":[]});
@@ -1517,21 +1559,26 @@ fn replay_directory(settings: &Value) -> Option<PathBuf> {
     {
         return Some(PathBuf::from(path));
     }
-    for base in [
-        std::env::var_os("USERPROFILE"),
-        std::env::var_os("OneDrive"),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        let documents = PathBuf::from(base).join("Documents/StarCraft II");
-        for candidate in [documents.join("Accounts"), documents] {
-            if candidate.is_dir() {
-                return Some(candidate);
-            }
-        }
-    }
-    None
+    // The Windows Documents known folder may use OneDrive, a localized name
+    // or a different drive. Prefer its actual location to guessed paths.
+    find_replay_directory([
+        dirs::document_dir(),
+        std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join("Documents")),
+        std::env::var_os("OneDrive").map(|p| PathBuf::from(p).join("Documents")),
+    ])
+}
+
+fn find_replay_directory(documents: [Option<PathBuf>; 3]) -> Option<PathBuf> {
+    let roots = documents
+        .into_iter()
+        .flatten()
+        .map(|p| p.join("StarCraft II"));
+    // An empty StarCraft II folder must not hide an Accounts folder elsewhere.
+    roots
+        .clone()
+        .map(|p| p.join("Accounts"))
+        .chain(roots)
+        .find(|p| p.is_dir())
 }
 
 pub fn normalize_identity(value: &str) -> String {
@@ -1578,10 +1625,10 @@ pub fn session_from_payload(payload: &Value, detected: DateTime<Utc>) -> Result<
                 continue;
             };
             let race = [
-                "race",
-                "playedRace",
                 "actualRace",
                 "raceActual",
+                "playedRace",
+                "race",
                 "selectedRace",
                 "raceSelected",
                 "type",
@@ -1667,10 +1714,10 @@ pub fn session_from_payload(payload: &Value, detected: DateTime<Utc>) -> Result<
 
 fn normalize_race(value: &str) -> &'static str {
     match value.trim().to_ascii_lowercase().as_str() {
-        "terran" | "t" => "Terran",
-        "protoss" | "p" => "Protoss",
+        "terran" | "terr" | "t" => "Terran",
+        "protoss" | "prot" | "p" => "Protoss",
         "zerg" | "z" => "Zerg",
-        "random" | "r" => "Random",
+        "random" | "rand" | "r" => "Random",
         _ => "Unknown",
     }
 }
@@ -1766,65 +1813,108 @@ fn has_final_result(session: &Value) -> bool {
 pub struct SessionTracker {
     anchor: Option<(String, String, bool)>,
     last_event: Option<String>,
+    previous_players: Vec<Value>,
+    last_clock: Option<(DateTime<Utc>, Option<i64>)>,
 }
 impl SessionTracker {
     pub fn observe(&mut self, mut session: Value) -> (Value, bool) {
         if session["isActive"] != true || session["mode"] != "ranked-1v1" {
-            self.anchor = None;
-            self.last_event = None;
+            *self = Self::default();
             return (session, false);
         }
-        let players = session["players"].as_array().cloned().unwrap_or_default();
-        let mut keys: Vec<_> = players
-            .iter()
-            .map(|p| {
-                format!(
-                    "{}:{}",
-                    p["name"].as_str().unwrap_or("").to_lowercase(),
-                    p["race"].as_str().unwrap_or("Unknown")
-                )
-            })
-            .collect();
-        keys.sort();
-        let key = keys.join("|");
-        let raw = session["startedAt"]
-            .as_str()
-            .unwrap_or_else(|| session["detectedAt"].as_str().unwrap_or(""))
-            .to_owned();
-        let final_result = has_final_result(&session);
-        let fresh = self.anchor.as_ref().is_none_or(|(old, start, _)| {
-            old != &key
-                || (!final_result
-                    && parse_time(start)
-                        .zip(parse_time(&raw))
-                        .is_some_and(|(a, b)| (b - a).num_milliseconds().abs() > 5000))
-        });
-        if fresh {
-            self.anchor = Some((key, raw, final_result));
-        } else if final_result && let Some(anchor) = self.anchor.as_mut() {
-            anchor.2 = true;
-        }
-        let Some((_, start, had_final)) = self.anchor.as_ref() else {
-            return (session, false);
-        };
+        // Race, MMR and profile fields may arrive on separate /game polls.
+        // They update the existing game, never its identity or start time.
+        let mut players = session["players"].as_array().cloned().unwrap_or_default();
         let mut names: Vec<_> = players
             .iter()
             .map(|p| p["name"].as_str().unwrap_or("").trim().to_lowercase())
             .collect();
         names.sort();
+        let key = names.join("|");
+        let raw = session["startedAt"]
+            .as_str()
+            .unwrap_or_else(|| session["detectedAt"].as_str().unwrap_or(""))
+            .to_owned();
+        let final_result = has_final_result(&session);
+        // /game can keep returning the previous result while SC2 is in its
+        // menus. Its frozen displayTime would produce a new estimated start
+        // after every restart. A result can only finish a game we saw live.
+        // Archive sync can still import missed games from real replay files.
+        if final_result && self.anchor.as_ref().is_none_or(|(old, _, _)| old != &key) {
+            session["isActive"] = json!(false);
+            return (session, false);
+        }
+        // displayTime can stay at zero during loading or stop on pause.
+        // On consecutive polls only a clock reset is evidence of a rematch.
+        // After a gap longer than the maximum polling period plus lookup
+        // time, fall back to comparing the estimated start with the anchor.
+        let clock = session["detectedAt"]
+            .as_str()
+            .and_then(parse_time)
+            .map(|now| {
+                let elapsed = session["startedAt"]
+                    .as_str()
+                    .and_then(parse_time)
+                    .map(|start| (now - start).num_seconds());
+                (now, elapsed)
+            });
+        let previous = std::mem::replace(&mut self.last_clock, clock);
+        let fresh = self.anchor.as_ref().is_none_or(|(old, start, ended)| {
+            if old != &key {
+                return true;
+            }
+            if final_result {
+                return false;
+            }
+            if !ended
+                && let (Some((then, before)), Some((now, after))) = (previous, clock)
+                && (0..=90).contains(&(now - then).num_seconds())
+            {
+                return before.zip(after).is_some_and(|(a, b)| a > b + 5);
+            }
+            parse_time(start)
+                .zip(parse_time(&raw))
+                .is_some_and(|(a, b)| (b - a).num_milliseconds().abs() > 5000)
+        });
+        if fresh {
+            self.anchor = Some((key, raw, final_result));
+            self.previous_players.clear();
+            self.last_event = None;
+        } else if final_result && let Some(anchor) = self.anchor.as_mut() {
+            anchor.2 = true;
+        }
+        let Some((key, start, had_final)) = self.anchor.as_ref() else {
+            return (session, false);
+        };
+        if names.len() == 2 && names[0] != names[1] {
+            for player in &mut players {
+                let Some(previous) = self
+                    .previous_players
+                    .iter()
+                    .find(|p| p["name"] == player["name"])
+                else {
+                    continue;
+                };
+                if player["race"] == "Unknown"
+                    || (player["race"] == "Random" && previous["race"] != "Unknown")
+                {
+                    player["race"] = previous["race"].clone();
+                }
+                for field in ["mmr", "profileLink", "battleTag", "isUser"] {
+                    if player[field].is_null()
+                        && !previous[field].is_null()
+                        && (field != "mmr" || player["race"] == previous["race"])
+                    {
+                        player[field] = previous[field].clone();
+                    }
+                }
+            }
+        }
         session["startedAt"] = json!(start);
-        session["id"] = json!(format!("{}:{}", names.join("|"), start));
-        let mut result_keys: Vec<_> = players
-            .iter()
-            .map(|p| {
-                format!(
-                    "{}:{}:{}",
-                    p["name"].as_str().unwrap_or("").to_lowercase(),
-                    p["result"].as_str().unwrap_or("Unknown"),
-                    p["mmr"]
-                )
-            })
-            .collect();
+        session["id"] = json!(format!("{key}:{start}"));
+        let mut result_keys: Vec<_> = players.iter().map(Value::to_string).collect();
+        self.previous_players = players.clone();
+        session["players"] = Value::Array(players);
         result_keys.sort();
         let event = format!("{}:{}", session["id"], result_keys.join("|"));
         let changed = (!*had_final || final_result) && self.last_event.as_deref() != Some(&event);
@@ -1861,6 +1951,71 @@ mod tests {
         assert_eq!(replay["isActive"], false);
     }
     #[test]
+    fn abbreviated_client_races_and_late_fields_update_the_same_live_game() {
+        let mut tracker = SessionTracker::default();
+        let mut raw = json!({"displayTime":12,"isReplay":false,"players":[
+            {"id":1,"name":"Local","race":"Prot","type":"user","result":"Undecided"},
+            {"id":2,"name":"Opponent","race":"Rand","type":"user","result":"Undecided"}
+        ]});
+        let mut observe = |payload: &Value, time: &str| {
+            tracker.observe(session_from_payload(payload, at(time)).unwrap())
+        };
+        let (first, changed) = observe(&raw, "2026-01-01T12:00:00Z");
+        assert!(changed);
+        assert_eq!(first["players"][0]["race"], "Protoss");
+        assert_eq!(first["players"][1]["race"], "Random");
+        raw["players"][1]["race"] = json!("Terr");
+        let (live, changed) = observe(&raw, "2026-01-01T12:00:01Z");
+        assert!(changed);
+        assert_eq!(live["players"][1]["race"], "Terran");
+        assert!(live["players"][1]["mmr"].is_null());
+        assert_eq!(live["id"], first["id"]);
+        raw["players"][1]["mmr"] = json!(5123);
+        assert!(observe(&raw, "2026-01-01T12:00:02Z").1);
+        raw["players"][1] = json!({"name":"Opponent","result":"Undecided"});
+        raw["players"].as_array_mut().unwrap().reverse();
+        let (late, changed) = observe(&raw, "2026-01-01T12:00:03Z");
+        assert!(!changed);
+        assert_eq!(late["players"][0]["race"], "Terran");
+        assert_eq!(late["players"][0]["mmr"], 5123);
+        raw["players"][0]["race"] = json!("Random");
+        raw["players"][0]["actualRace"] = json!("Zerg");
+        let (new_game, changed) = observe(&raw, "2026-01-01T12:10:00Z");
+        assert!(changed);
+        assert_ne!(new_game["id"], first["id"]);
+        assert_eq!(new_game["players"][0]["race"], "Zerg");
+        assert!(new_game["players"][0]["mmr"].is_null());
+    }
+    #[test]
+    fn paused_clock_and_late_race_keep_one_game_until_a_real_clock_reset() {
+        let mut tracker = SessionTracker::default();
+        let mut raw = payload();
+        let sample = |tracker: &mut SessionTracker, raw: &Value, time: &str| {
+            tracker.observe(session_from_payload(raw, at(time)).unwrap())
+        };
+        raw["displayTime"] = json!(0);
+        raw["players"][1]["race"] = json!("Unknown");
+        let (first, _) = sample(&mut tracker, &raw, "2026-01-01T12:00:00Z");
+        raw["players"][1]["race"] = json!("Terr");
+        let (loaded, changed) = sample(&mut tracker, &raw, "2026-01-01T12:00:08Z");
+        assert!(changed);
+        assert_eq!(loaded["id"], first["id"]);
+        assert_eq!(loaded["players"][1]["race"], "Terran");
+        raw["displayTime"] = json!(60);
+        let (running, changed) = sample(&mut tracker, &raw, "2026-01-01T12:01:08Z");
+        assert!(!changed);
+        let (paused, changed) = sample(&mut tracker, &raw, "2026-01-01T12:01:20Z");
+        assert!(!changed);
+        assert_eq!(paused["id"], running["id"]);
+        raw["displayTime"] = json!(1);
+        raw["players"][1] = json!({"name":"Enemy","race":"Prot"});
+        let (rematch, changed) = sample(&mut tracker, &raw, "2026-01-01T12:01:31Z");
+        assert!(changed);
+        assert_ne!(rematch["id"], first["id"]);
+        assert!(rematch["players"][1]["mmr"].is_null());
+    }
+
+    #[test]
     fn stable_session_survives_timer_jitter_but_accepts_final_result_once() {
         let mut tracker = SessionTracker::default();
         let mut raw = payload();
@@ -1889,6 +2044,38 @@ mod tests {
                 .observe(session_from_payload(&raw, at("2026-01-01T12:00:03Z")).unwrap())
                 .1
         );
+    }
+    #[test]
+    fn a_stale_result_cannot_create_a_match_after_startup_or_reset() {
+        let mut tracker = SessionTracker::default();
+        let mut raw = payload();
+        raw["displayTime"] = json!(422);
+        raw["players"][0]["result"] = json!("Defeat");
+        raw["players"][1]["result"] = json!("Victory");
+        let sample = |tracker: &mut SessionTracker, raw: &Value, time: &str| {
+            tracker.observe(session_from_payload(raw, at(time)).unwrap())
+        };
+        for time in ["2026-01-01T12:00:00Z", "2026-01-01T14:10:22Z"] {
+            let (stale, changed) = sample(&mut tracker, &raw, time);
+            assert!(!changed);
+            assert_eq!(stale["isActive"], false);
+        }
+        // Same players, races and result in an actual rematch still count.
+        let mut live = raw.clone();
+        live["displayTime"] = json!(2);
+        for p in live["players"].as_array_mut().unwrap() {
+            p["result"] = json!("Undecided");
+        }
+        let (start, changed) = sample(&mut tracker, &live, "2026-01-01T14:11:00Z");
+        assert!(changed);
+        let mut unrelated = raw.clone();
+        unrelated["players"][1]["name"] = json!("Someone else");
+        assert!(!sample(&mut tracker, &unrelated, "2026-01-01T14:11:01Z").1);
+        let (finish, changed) = sample(&mut tracker, &raw, "2026-01-01T14:18:00Z");
+        assert!(changed);
+        assert_eq!(finish["id"], start["id"]);
+        assert!(!sample(&mut tracker, &json!({}), "2026-01-01T14:19:00Z").1);
+        assert!(!sample(&mut tracker, &raw, "2026-01-01T14:30:00Z").1);
     }
     #[test]
     fn malformed_payload_does_not_become_an_active_match() {
@@ -1933,40 +2120,116 @@ mod tests {
     }
 
     #[test]
-    fn background_ambiguity_and_sync_cannot_replace_manual_postmatch_selection() {
-        let (_directory, runtime) = isolated_runtime();
-        *runtime.inner.last_live_replay.lock().unwrap() = Some(LiveReplayContext {
-            names: vec![],
-            seconds: 300.0,
-            menu_samples: 2,
-            ended_at: Some(std::time::Instant::now()),
-            candidates: [
-                PathBuf::from("one.SC2Replay"),
-                PathBuf::from("two.SC2Replay"),
-            ]
-            .into_iter()
-            .collect(),
-        });
-        for status in ["processing", "ready", "error"] {
-            let manual = json!({"status":status,"automatic":false,"matchId":null,"id":"manual","startedAt":123});
-            *runtime.inner.postmatch.lock().unwrap() = manual.clone();
-            runtime.reconcile_postmatch_candidates().unwrap();
-            assert_eq!(*runtime.inner.postmatch.lock().unwrap(), manual);
-            assert!(
-                runtime
-                    .prepare_postmatch_source(
-                        Some("automatic-match"),
-                        PathBuf::from("never-read.SC2Replay"),
-                        true
-                    )
-                    .unwrap_err()
-                    .contains("active selection")
-            );
-            assert_eq!(*runtime.inner.postmatch.lock().unwrap(), manual);
+    fn redirected_documents_and_explicit_replay_folder_are_respected() {
+        let dir = tempfile::tempdir().unwrap();
+        let docs = dir.path().join("Мои документы");
+        let guess = dir.path().join("Documents");
+        let known = docs.join("StarCraft II/Accounts");
+        let backup = guess.join("StarCraft II/Accounts");
+        std::fs::create_dir_all(backup.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&known).unwrap();
+        let roots = [Some(docs), Some(guess), None];
+        assert_eq!(find_replay_directory(roots.clone()).unwrap(), known);
+        std::fs::create_dir_all(&backup).unwrap();
+        assert_eq!(find_replay_directory(roots).unwrap(), known);
+        assert_eq!(
+            replay_directory(&json!({"replayDirectory":backup})).unwrap(),
+            backup
+        );
+    }
+
+    #[tokio::test]
+    async fn local_tags_use_linked_facts_without_changing_the_review_or_writing_without_consent() {
+        let (directory, runtime) = isolated_runtime();
+        let file = directory.path().join("Überprüfung.SC2Replay");
+        std::fs::write(&file, b"tagged fixture").unwrap();
+        let id = crate::postmatch::fingerprint(&file).unwrap();
+        let mut raw = serde_json::from_str::<Value>(include_str!(
+            "../../tests/fixtures/postmatch-review.json"
+        ))
+        .unwrap()["payload"]
+            .clone();
+        raw["story"]["tracker_revision"] = json!(crate::postmatch::TRACKER_REVISION);
+        raw["players"][0]["race"] = json!("Terran");
+        raw["players"][1]["race"] = json!("Protoss");
+        raw["story"]["events"][10]["upgrade"] = json!("BansheeCloak");
+        let facts = crate::postmatch::sanitize(&raw, &id).unwrap();
+        runtime
+            .store
+            .save_postmatch(&id, &facts, &json!({"id":id,"startedAt":1}))
+            .unwrap();
+        let original = json!({"id":"player","nickname":raw["players"][0]["name"],"race":"Terran","strategyTags":["keep, comma"]});
+        runtime
+            .store
+            .save_record("opponents", original.clone())
+            .unwrap();
+        runtime
+            .store
+            .save_record(
+                "matches",
+                json!({"id":"m1","opponentId":"player","opponentRace":"Terran","replayPath":file}),
+            )
+            .unwrap();
+        let request = json!({"matchId":"m1","opponentId":"player","race":"Terran"});
+        let before = runtime.postmatch_status();
+        let latest = runtime.store.postmatch_latest().unwrap();
+        for field in ["opponentId", "race", "matchId"] {
+            let mut changed = request.clone();
+            changed[field] = json!("unrelated");
+            assert!(runtime.tag_evidence(&changed).await.is_err());
         }
-        *runtime.inner.postmatch.lock().unwrap() = json!({"status":"ready","automatic":true});
-        runtime.reconcile_postmatch_candidates().unwrap();
-        assert_eq!(runtime.postmatch_status(true)["status"], "empty");
+        let result = runtime.tag_evidence(&request).await.unwrap().local();
+        assert_eq!(
+            result,
+            json!({"suggestions":[{"id":"earlyCloak","second":313}]})
+        );
+        assert_eq!(runtime.postmatch_status(), before);
+        assert_eq!(runtime.store.postmatch_latest().unwrap(), latest);
+        assert_eq!(
+            runtime.store.record("opponents", "player").unwrap(),
+            Some(original.clone())
+        );
+        let edit = json!({"opponentId":"player","race":"Terran","expected":original["strategyTags"],
+            "suggestions":[result["suggestions"][0]["id"]]});
+        runtime
+            .store
+            .handle("editStrategyTags", edit.clone())
+            .unwrap();
+        assert!(runtime.store.handle("editStrategyTags", edit).is_err());
+        assert_eq!(
+            runtime
+                .store
+                .record("opponents", "player")
+                .unwrap()
+                .unwrap()["strategyTags"],
+            json!(["keep, comma", "@earlyCloak"])
+        );
+    }
+
+    #[test]
+    fn replay_link_is_limited_to_the_selected_match_and_its_file() {
+        let (directory, runtime) = isolated_runtime();
+        let file = directory.path().join("Мой матч, часть 1.SC2Replay");
+        std::fs::write(&file, b"fixture").unwrap();
+        runtime
+            .store
+            .save_record("matches", json!({"id":"m1","replayPath":file}))
+            .unwrap();
+        let request = json!({"matchId":"m1","replayPath":file});
+        assert_eq!(
+            runtime.history_replay(&request).unwrap(),
+            file.canonicalize().unwrap()
+        );
+        assert!(
+            runtime
+                .history_replay(&json!({"matchId":"m2","replayPath":file}))
+                .is_err()
+        );
+        assert!(
+            runtime
+                .history_replay(&json!({"matchId":"m1","replayPath":"other.SC2Replay"}))
+                .is_err()
+        );
     }
 
     #[test]
@@ -1975,84 +2238,22 @@ mod tests {
         let mut codes = HashSet::new();
         for error in [
             "decode: Replay analysis timed out after 45 seconds.",
-            "decode: Post-match widgets require a supported modern scaled Faster game clock",
+            "decode: Replay analysis requires a supported modern scaled Faster game clock",
             "projection: Invalid post-match numeric fact C:/private/source.SC2Replay",
             "storage: disk error C:/private/profile.sqlite",
         ] {
-            runtime.publish_postmatch_failure(None, 0, false, error);
-            let status = runtime.postmatch_status(true);
+            runtime.publish_postmatch_failure(None, 0, error);
+            let status = runtime.postmatch_status();
             assert_eq!(status["status"], "error");
             assert!(codes.insert(status["errorCode"].as_str().unwrap().to_string()));
             assert!(!status.to_string().contains("private"));
             assert!(!status.to_string().contains("SC2Replay"));
         }
         *runtime.inner.postmatch_generation.lock().unwrap() = 1;
-        let ready = json!({"status":"ready","id":"new","automatic":false});
+        let ready = json!({"status":"ready","id":"new"});
         *runtime.inner.postmatch.lock().unwrap() = ready.clone();
-        runtime.publish_postmatch_failure(Some("old"), 0, true, "decode: timed out");
+        runtime.publish_postmatch_failure(Some("old"), 0, "decode: timed out");
         assert_eq!(*runtime.inner.postmatch.lock().unwrap(), ready);
-    }
-
-    #[test]
-    fn same_live_session_keeps_a_watcher_candidate_until_two_menu_observations() {
-        let (_directory, runtime) = isolated_runtime();
-        let mut appearance = crate::smart_overlay::Appearance {
-            enabled: true,
-            ..Default::default()
-        };
-        appearance
-            .menu_layout
-            .widgets
-            .get_mut("fountain")
-            .unwrap()
-            .enabled = true;
-        runtime
-            .store
-            .save_settings(json!({"obsOverlay":{"smartApplied":appearance}}))
-            .unwrap();
-        *runtime.inner.monitoring.lock().unwrap() = json!({"running":true,"lastSavedMatchId":"m1"});
-        let mut game = payload();
-        game["displayTime"] = json!(300);
-        runtime
-            .publish_smart_sample(0, Some((game.clone(), json!({"activeScreens":[]}))))
-            .unwrap();
-        runtime
-            .inner
-            .last_live_replay
-            .lock()
-            .unwrap()
-            .as_mut()
-            .unwrap()
-            .candidates
-            .insert(PathBuf::from("D:/synthetic/candidate.SC2Replay"));
-        game["displayTime"] = json!(301);
-        runtime
-            .publish_smart_sample(0, Some((game.clone(), json!({"activeScreens":[]}))))
-            .unwrap();
-        for _ in 0..2 {
-            runtime
-                .publish_smart_sample(
-                    0,
-                    Some((game.clone(), json!({"activeScreens":["ScreenMultiplayer"]}))),
-                )
-                .unwrap();
-        }
-        assert!(runtime.auto_postmatch_eligible("m1"));
-        game["displayTime"] = json!(1);
-        runtime
-            .publish_smart_sample(0, Some((game, json!({"activeScreens":[]}))))
-            .unwrap();
-        assert!(
-            runtime
-                .inner
-                .last_live_replay
-                .lock()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .candidates
-                .is_empty()
-        );
     }
 
     #[tokio::test]
@@ -2076,33 +2277,157 @@ mod tests {
                 &json!({"id":id,"matchId":null,"startedAt":1000}),
             )
             .unwrap();
-        let before = runtime.postmatch_status(true);
+        let before = runtime.postmatch_status();
         assert!(runtime.prepare_selected_postmatch(None).unwrap().is_null());
-        assert_eq!(runtime.postmatch_status(true), before);
+        assert_eq!(runtime.postmatch_status(), before);
         let processing = runtime.prepare_selected_postmatch(Some(&path)).unwrap();
         assert_eq!(processing["status"], "processing");
         assert!(processing["matchId"].is_null());
         let task = runtime.inner.postmatch_task.lock().unwrap().take().unwrap();
         task.await.unwrap();
-        assert_eq!(runtime.postmatch_status(true)["status"], "ready");
-        assert_eq!(runtime.postmatch_status(true)["id"], id);
+        assert_eq!(runtime.postmatch_status()["status"], "ready");
+        assert_eq!(runtime.postmatch_status()["id"], id);
         assert!(runtime.store.records("matches").unwrap().is_empty());
         assert!(runtime.store.records("opponents").unwrap().is_empty());
         assert_eq!(std::fs::read(&path).unwrap(), original);
-        assert!(
-            !runtime
-                .postmatch_status(true)
-                .to_string()
-                .contains("SC2Replay")
-        );
+        assert!(!runtime.postmatch_status().to_string().contains("SC2Replay"));
         let reopened = Runtime::new(
             runtime.store.clone(),
             ReplayRunner::new(PathBuf::from("missing"), PathBuf::from("missing")),
             Arc::new(|_, _| {}),
         )
         .unwrap();
-        assert_eq!(reopened.postmatch_status(true)["id"], id);
-        assert!(reopened.postmatch_status(true)["matchId"].is_null());
+        assert_eq!(reopened.postmatch_status()["id"], id);
+        assert!(reopened.postmatch_status()["matchId"].is_null());
+    }
+
+    #[tokio::test]
+    async fn analysis_navigation_chooses_last_game_and_keeps_an_already_current_selection() {
+        let (directory, runtime) = isolated_runtime();
+        let root = directory.path().join("test-replays");
+        std::fs::create_dir_all(&root).unwrap();
+        runtime
+            .store
+            .save_settings(json!({"replayDirectory":root}))
+            .unwrap();
+        let latest = || runtime.dispatch("prepareLatestAnalysis", Value::Null);
+        assert!(
+            runtime
+                .dispatch(
+                    "prepareLatestAnalysis",
+                    json!({"replayPath":"new.SC2Replay"})
+                )
+                .await
+                .unwrap()
+                .is_err()
+        );
+        assert_eq!(latest().await.unwrap().unwrap()["status"], "empty");
+
+        let mut ids = Vec::new();
+        for (key, day) in [("latest", 22), ("other", 10)] {
+            let path = root.join(format!("{key}.SC2Replay"));
+            std::fs::write(&path, key).unwrap();
+            let id = crate::postmatch::fingerprint(&path).unwrap();
+            let mut raw = serde_json::from_str::<Value>(include_str!(
+                "../../tests/fixtures/postmatch-review.json"
+            ))
+            .unwrap()["payload"]
+                .clone();
+            raw["story"]["tracker_revision"] = json!(crate::postmatch::TRACKER_REVISION);
+            let facts = crate::postmatch::sanitize(&raw, &id).unwrap();
+            runtime
+                .store
+                .save_postmatch(&id, &facts, &json!({"id":id,"startedAt":1}))
+                .unwrap();
+            runtime
+                .store
+                .save_record(
+                    "matches",
+                    json!({
+                        "id":key,"replayPath":path,"playedAt":format!("2026-03-{day}T08:20:00Z")
+                    }),
+                )
+                .unwrap();
+            ids.push(id);
+        }
+        let history = runtime
+            .dispatch("preparePostmatch", json!({"matchId":"other"}))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(history["matchId"], "other");
+        let job = runtime.inner.postmatch_task.lock().unwrap().take().unwrap();
+        job.await.unwrap();
+        assert_eq!(runtime.postmatch_status()["id"], ids[1]);
+        let result = latest().await.unwrap().unwrap();
+        assert_eq!(result["matchId"], "latest");
+        let job = runtime.inner.postmatch_task.lock().unwrap().take().unwrap();
+        job.await.unwrap();
+        let selected = runtime.postmatch_status();
+        assert_eq!(selected["id"], ids[0]);
+        assert_eq!(selected, latest().await.unwrap().unwrap());
+        assert!(runtime.inner.postmatch_task.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn history_and_explorer_resolve_the_same_moved_file_without_rewriting_history() {
+        let (directory, runtime) = isolated_runtime();
+        let root = directory.path().join("Accounts");
+        let folder = root.join("1/Replays/Multiplayer");
+        std::fs::create_dir_all(&folder).unwrap();
+        let name = "Храм, тест (9).SC2Replay";
+        let saved = directory.path().join("old").join(name);
+        let source = folder.join(name);
+        let original = b"synthetic moved file";
+        std::fs::write(&source, original).unwrap();
+        runtime
+            .store
+            .save_settings(json!({"replayDirectory":root}))
+            .unwrap();
+        runtime
+            .store
+            .save_record("matches", json!({"id":"moved","replayPath":saved}))
+            .unwrap();
+        let id = crate::postmatch::fingerprint(&source).unwrap();
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/postmatch-review.json"))
+                .unwrap();
+        let facts = crate::postmatch::sanitize(&fixture["payload"], &id).unwrap();
+        runtime
+            .store
+            .save_postmatch(&id, &facts, &json!({"id":id,"startedAt":1}))
+            .unwrap();
+        let request = json!({"matchId":"moved","replayPath":saved});
+        assert_eq!(
+            runtime.history_replay(&request).unwrap(),
+            source.canonicalize().unwrap()
+        );
+        // The renderer must use an existing match id, never a caller-supplied path.
+        assert!(
+            runtime
+                .dispatch("preparePostmatch", request.clone())
+                .await
+                .unwrap()
+                .is_err()
+        );
+        let open = || runtime.dispatch("preparePostmatch", json!({"matchId":"moved"}));
+        assert_eq!(open().await.unwrap().unwrap()["status"], "processing");
+        let task = runtime.inner.postmatch_task.lock().unwrap().take().unwrap();
+        task.await.unwrap();
+        assert_eq!(runtime.postmatch_status()["matchId"], "moved");
+        assert_eq!(runtime.analysis_data(&id).await.unwrap()["id"], id);
+        assert_eq!(
+            runtime.store.record("matches", "moved").unwrap().unwrap()["replayPath"],
+            json!(saved)
+        );
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        std::fs::write(root.join(name), b"duplicate").unwrap();
+        assert_eq!(
+            runtime.history_replay(&request).unwrap_err(),
+            "replay_ambiguous"
+        );
+        assert_eq!(open().await.unwrap().unwrap_err(), "replay_ambiguous");
+        assert_eq!(runtime.postmatch_status()["id"], id);
     }
 
     #[test]
@@ -2123,12 +2448,12 @@ mod tests {
                 .prepare_selected_postmatch(Some(Path::new("relative.SC2Replay")))
                 .is_err()
         );
-        assert_eq!(runtime.postmatch_status(true)["status"], "empty");
+        assert_eq!(runtime.postmatch_status()["status"], "empty");
         assert_eq!(std::fs::read(outside).unwrap(), b"synthetic unchanged");
     }
 
     #[tokio::test]
-    async fn clear_stats_cancels_postmatch_and_hides_cached_data_in_preview_and_after_restart() {
+    async fn clear_stats_cancels_postmatch_and_clears_the_cache_across_restarts() {
         let (directory, runtime) = isolated_runtime();
         let id = "d".repeat(64);
         let fixture = serde_json::from_str::<Value>(include_str!(
@@ -2147,14 +2472,14 @@ mod tests {
             .unwrap();
         *runtime.inner.postmatch.lock().unwrap() =
             json!({"status":"ready","id":id,"matchId":"m1","startedAt":1000});
-        assert!(runtime.postmatch_data(true).unwrap().is_some());
+        assert!(runtime.postmatch_data().unwrap().is_some());
         runtime
             .dispatch("clearStats", Value::Null)
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(runtime.postmatch_status(true)["status"], "empty");
-        assert!(runtime.postmatch_data(true).unwrap().is_none());
+        assert_eq!(runtime.postmatch_status()["status"], "empty");
+        assert!(runtime.postmatch_data().unwrap().is_none());
         assert!(runtime.store.postmatch_facts(&id).unwrap().is_none());
         let reopened = Runtime::new(
             Arc::new(Store::open(directory.path().to_path_buf()).unwrap()),
@@ -2162,7 +2487,7 @@ mod tests {
             Arc::new(|_, _| {}),
         )
         .unwrap();
-        assert_eq!(reopened.postmatch_status(true)["status"], "empty");
+        assert_eq!(reopened.postmatch_status()["status"], "empty");
     }
 
     #[test]
@@ -2206,51 +2531,17 @@ mod tests {
         let inside = owned.join("inside.SC2Replay");
         std::fs::write(&inside, b"read-only fixture").unwrap();
         assert!(runtime.validate_review_replay(&inside).is_ok());
-        assert_eq!(std::fs::read(&outside).unwrap(), b"read-only fixture");
-    }
-
-    #[tokio::test]
-    async fn artwork_samples_do_not_wait_for_enrichment_gate_and_cancel_on_stop() {
-        let (_directory, runtime) = isolated_runtime();
-        runtime.inner.monitoring.lock().unwrap()["running"] = json!(true);
-        // Simulate an enrichment transaction waiting on its independent operation gate.
-        let _slow_enrichment = runtime.operation_gate.lock().await;
-        for phase in ["ScreenLoading", "ScreenMultiplayer"] {
-            let sample = (payload(), json!({"activeScreens":[phase]}));
-            let result = runtime.publish_smart_sample(0, Some(sample)).unwrap();
-            assert_eq!(
-                result,
-                if phase == "ScreenLoading" {
-                    "loading"
-                } else {
-                    "menu"
-                }
-            );
-        }
-        assert_eq!(runtime.monitoring_status()["smartPhase"], "menu");
-        runtime.stop_monitoring();
         assert!(
             runtime
-                .publish_smart_sample(0, Some((payload(), json!({"activeScreens":[]}))))
+                .validate_review_replay(&crate::replay::standard_path(&inside))
+                .is_ok()
+        );
+        assert!(
+            runtime
+                .validate_review_replay(&owned.join("../../outside.SC2Replay"))
                 .is_err()
         );
-    }
-
-    #[tokio::test]
-    async fn monitor_restart_does_not_reuse_previous_artwork_sample() {
-        let (_directory, runtime) = isolated_runtime();
-        let runtime = runtime.without_network();
-        runtime
-            .publish_smart_sample(
-                0,
-                Some((payload(), json!({"activeScreens":["ScreenLoading"]}))),
-            )
-            .unwrap();
-        runtime.start_monitoring().unwrap();
-        let status = runtime.monitoring_status();
-        assert_eq!(status["smartPhase"], "unknown");
-        assert!(status.get("smartSampleAt").is_none());
-        runtime.stop_monitoring();
+        assert_eq!(std::fs::read(&outside).unwrap(), b"read-only fixture");
     }
 
     #[tokio::test]
@@ -2338,6 +2629,134 @@ mod tests {
                 )
                 .is_err()
         );
+        runtime.shutdown();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn auto_watch_observes_new_files_without_switching_analysis_or_starting_live_monitor() {
+        let (directory, runtime) = isolated_runtime();
+        let replays = directory.path().join("Multiplayer");
+        std::fs::create_dir(&replays).unwrap();
+        let archived = replays.join("old.SC2Replay");
+        std::fs::write(&archived, b"prior").unwrap();
+        let old_id = crate::postmatch::fingerprint(&archived).unwrap();
+        runtime
+            .store
+            .save_settings(json!({"replayDirectory":replays}))
+            .unwrap();
+        let before = runtime.postmatch_status();
+        // Exercise the interactive settings hook without contacting SC2's
+        // live game API. This fixture has no parser and can never launch SC2.
+        *runtime.inner.autostart_task.lock().unwrap() = Some(tokio::spawn(async {}));
+        runtime.reload_settings().unwrap();
+        assert!(runtime.inner.auto_watch.lock().unwrap().is_some());
+        tokio::time::sleep(Duration::from_millis(650)).await;
+        let path = replays.join("new.SC2Replay");
+        std::fs::write(&path, b"new file").unwrap();
+        let id = crate::postmatch::fingerprint(&path).unwrap();
+        // Saving an unrelated setting cannot reset the discovery cutoff.
+        runtime
+            .store
+            .save_settings(json!({"language":"en"}))
+            .unwrap();
+        runtime.reload_settings().unwrap();
+        let status = |key| runtime.inner.positions.status(runtime.store.root(), key);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while status(&id)["status"] != "error" {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("the bundled parser should be requested for the new file");
+        assert_eq!(status(&id)["code"], "game_version");
+        assert_eq!(status(&old_id)["status"], "idle");
+        assert_eq!(runtime.postmatch_status(), before);
+        assert_eq!(runtime.watcher_status()["running"], false);
+        assert_eq!(runtime.monitoring_status()["running"], false);
+        runtime
+            .store
+            .save_settings(json!({"autoRefinePositions":false}))
+            .unwrap();
+        runtime.reload_settings().unwrap();
+        assert!(runtime.inner.auto_watch.lock().unwrap().is_none());
+        runtime
+            .store
+            .save_settings(json!({"autoRefinePositions":true}))
+            .unwrap();
+        runtime
+            .clone()
+            .without_network()
+            .apply_auto_refine_setting()
+            .unwrap();
+        assert!(runtime.inner.auto_watch.lock().unwrap().is_none());
+        runtime.reload_settings().unwrap();
+        assert!(runtime.inner.auto_watch.lock().unwrap().is_some());
+        runtime.shutdown();
+        assert!(runtime.inner.auto_watch.lock().unwrap().is_none());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "Set SC2_POSITION_TEST_REPLAY to a compatible file. Starts an installed private SC2 instance."]
+    async fn local_auto_position_capture() {
+        let source = PathBuf::from(std::env::var_os("SC2_POSITION_TEST_REPLAY").unwrap());
+        assert!(source.is_absolute());
+        let id = crate::postmatch::fingerprint(&source).unwrap();
+        let (directory, mut runtime) = isolated_runtime();
+        let resources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources/compose-runtime");
+        runtime.replay =
+            ReplayRunner::new(resources.join("node.exe"), resources.join("worker.mjs"));
+        let replays = directory.path().join("Multiplayer");
+        std::fs::create_dir(&replays).unwrap();
+        runtime
+            .store
+            .save_settings(json!({"replayDirectory":replays}))
+            .unwrap();
+        let previous = runtime.postmatch_status();
+        let saved = runtime.store.postmatch_latest().unwrap();
+        runtime.apply_auto_refine_setting().unwrap();
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        let started = std::time::Instant::now();
+        std::fs::write(
+            replays.join("fixture.SC2Replay"),
+            std::fs::read(&source).unwrap(),
+        )
+        .unwrap();
+        let mut observed = false;
+        tokio::time::timeout(Duration::from_secs(1200), async {
+            loop {
+                let status = runtime.inner.positions.status(runtime.store.root(), &id);
+                match status["status"].as_str() {
+                    Some("running") if !observed => {
+                        eprintln!("Detected new replay after {:?}", started.elapsed());
+                        observed = true;
+                    }
+                    Some("ready") => break,
+                    Some("error") => panic!("automatic capture failed {status}"),
+                    _ => {}
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(observed);
+        assert_eq!(runtime.postmatch_status(), previous);
+        assert_eq!(runtime.store.postmatch_latest().unwrap(), saved);
+        let stats = runtime.position_cache_stats().unwrap();
+        let bytes = crate::motion::load_cached(runtime.store.root(), &id).unwrap();
+        eprintln!(
+            "Completed after {:?}, cache {stats}, raw {} bytes",
+            started.elapsed(),
+            bytes.len()
+        );
+        assert_eq!(stats["count"], 1);
+        assert!(stats["bytes"].as_u64().unwrap() > 0);
+        assert_eq!(stats["active"], false);
+        runtime.clear_position_cache().unwrap();
+        assert_eq!(runtime.position_cache_stats().unwrap()["count"], 0);
+        assert_eq!(crate::postmatch::fingerprint(&source).unwrap(), id);
         runtime.shutdown();
     }
 

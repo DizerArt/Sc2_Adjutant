@@ -1,6 +1,7 @@
+import { styleLabel } from "./style-tags.js";
 import { useEffect, useMemo, useState } from "react";
 import type { MatchHistoryItem } from "../../application/use-cases/list-match-history.js";
-import type { Opponent } from "../../domain/entities/opponent.js";
+import { strategyTagsForRace, type Opponent } from "../../domain/entities/opponent.js";
 import { normalizeRace, type Race } from "../../domain/value-objects/race.js";
 import type { AppSettings } from "../../domain/entities/app-settings.js";
 import type {
@@ -120,7 +121,8 @@ export function OverlayShell() {
     () => (opponent ? opponentRaceStats(opponent, matches, displayRace) : null),
     [opponent, matches, displayRace]
   );
-  const t = createTranslator(normalizeUiLanguage(settings?.language));
+  const locale = normalizeUiLanguage(settings?.language);
+  const t = createTranslator(locale);
 
   if (!opponent) {
     return (
@@ -149,7 +151,7 @@ export function OverlayShell() {
   };
   const winRateLabel = winRateFor(stats);
   const mmrLabel = mmrForRace(opponent, race);
-  const strategyTags = strategyTagsForRace(opponent, race);
+  const strategyTags = strategyTagsForRace(opponent, race).map(tag => styleLabel(tag, locale));
   const tags = strategyTags.slice(0, MAX_TAG_COUNT);
   const overflowCount = Math.max(0, strategyTags.length - tags.length);
   const displayName = formatOpponentDisplayName(opponent);
@@ -187,15 +189,15 @@ export function OverlayShell() {
             <span className="overlay-stat-value">{mmrLabel}</span>
           </div>
           <div className="overlay-stat overlay-stat-wins">
-            <span className="overlay-stat-label">W</span>
+            <span className="overlay-stat-label">{t("game.w")}</span>
             <span className="overlay-stat-value">{stats.wins}</span>
           </div>
           <div className="overlay-stat overlay-stat-losses">
-            <span className="overlay-stat-label">L</span>
+            <span className="overlay-stat-label">{t("game.l")}</span>
             <span className="overlay-stat-value">{stats.losses}</span>
           </div>
           <div className="overlay-stat overlay-stat-rate">
-            <span className="overlay-stat-label">WR</span>
+            <span className="overlay-stat-label" title={t("profile.winRate")}>{locale === "de" ? "SQ" : "WR"}</span>
             <span className="overlay-stat-value">{winRateLabel}</span>
           </div>
         </div>
@@ -251,11 +253,6 @@ function winRateFor(stats: RaceStats): string {
     return "—";
   }
   return `${Math.round((stats.wins / total) * 100)}%`;
-}
-
-function strategyTagsForRace(opponent: Opponent, race: Race): readonly string[] {
-  const raceTags = opponent.raceProfiles?.[race]?.strategyTags ?? [];
-  return raceTags.length > 0 ? raceTags : opponent.strategyTags;
 }
 
 export function mmrForRace(opponent: Opponent, race: Race): string {

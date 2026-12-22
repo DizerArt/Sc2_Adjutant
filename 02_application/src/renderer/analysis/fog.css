@@ -1,0 +1,156 @@
+.map-view-controls {
+  position: absolute;
+  top: 9px;
+  left: 10px;
+  max-width: calc(100% - 126px);
+  display: flex;
+}
+
+.fog-options {
+  display: flex;
+  align-items: stretch;
+  gap: 3px;
+  padding: 2px;
+  min-width: 0;
+  background: #05111de6;
+  border: 1px solid #33586d;
+  border-radius: 4px;
+}
+
+.fog-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+  font-size: .95em;
+  color: #b6d2e8;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+}
+
+.fog-toggle svg {
+  width: 16px;
+  height: 16px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.8;
+}
+
+.fog-toggle[aria-pressed="true"] { border-color: #3a7494; color: var(--cyan); background: #13314a; }
+.fog-toggle b { color: var(--gold); }
+.fog-toggle:hover { color: var(--gold); }
+/* Equal click targets share a sliding thumb. The native radio group handles
+   focus and arrow keys without forwarding them to replay seeking. */
+.fog-perspective {
+  --active: #addfff;
+  --offset: 100%;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  color: var(--active);
+}
+/* Names change as the switch moves. Keep all three hit areas stationary. */
+[data-tools="top"] .fog-perspective {
+  --track: 160px;
+  --gap: 8px;
+  gap: var(--gap);
+  width: calc(var(--track) + var(--gap) + clamp(92px, 19cqi, 175px));
+}
+.fog-perspective[data-side="0"] { --active: var(--left-team); --offset: 0%; }
+.fog-perspective[data-side="1"] { --active: var(--right-team); --offset: 200%; }
+.fog-switch {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  width: var(--track, 100%);
+  flex: none;
+  min-width: 0;
+  height: 30px;
+  border: 1px solid #294359;
+  border-radius: 6px;
+  background: linear-gradient(90deg, #391b2a55, #060f1b 40% 60%, #0c2e495e);
+  box-shadow: inset 0 2px 6px #0008;
+}
+.fog-switch::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: calc(100% / 3);
+  box-sizing: border-box;
+  transform: translateX(var(--offset));
+  border-radius: 5px;
+  border: 1px solid var(--active);
+  background: linear-gradient(color-mix(in srgb, var(--active) 30%, #0a1626), #0c1a29);
+  box-shadow: inset 0 1px #ffffff38, 0 0 9px color-mix(in srgb, var(--active) 25%, transparent);
+  transition: transform .14s ease-out, border-color .14s ease;
+  pointer-events: none;
+}
+.fog-stop { display: grid; place-items: center; position: relative; border-radius: 4px; cursor: pointer; }
+.fog-stop:first-child { color: var(--left-team); }
+.fog-stop:last-child { color: var(--right-team); }
+.fog-stop:hover { background: #d3f0ff14; }
+.fog-stop input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; margin: 0; cursor: pointer; }
+.fog-stop:has(input:focus-visible) { outline: 2px solid var(--gold); outline-offset: -1px; }
+.fog-stop svg { width: 24px; height: 24px; pointer-events: none; }
+.fog-stop input:checked + svg { filter: drop-shadow(0 1px 2px #000c); }
+.fog-caption {
+  flex: 1;
+  min-width: 0;
+  padding-right: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: .95em;
+  font-weight: 600;
+}
+[data-tools="side"] .fog-perspective { flex-direction: column; gap: 2px; padding-block: 1px 2px; }
+[data-tools="side"] .fog-caption { width: 100%; flex: none; text-align: center; padding-inline: 3px; }
+@media (prefers-reduced-motion: reduce) {
+  .fog-switch::before { transition: none; }
+}
+.fog-player { display: flex; min-width: 0; border-left: 3px solid; }
+.map-view-controls .fog-player select {
+  min-height: 0;
+  padding: 0 5px;
+  width: clamp(100px, 22cqi, 175px);
+  min-width: 0;
+  font-size: .95em;
+  border-color: transparent;
+  background-color: #0c1a29;
+  cursor: pointer;
+  border-radius: 0 2px 2px 0;
+}
+.map-view-controls .fog-player select:is(:hover, :focus-visible) { border-color: #5395bd; }
+/* Keep fit-to-map controls out of the playing area, including at the
+   northern spawn. On wide panels the empty gutter is large enough. */
+.map-surface[data-tools="top"] .map-tools { display: flex; }
+.map-surface[data-tools="side"] .map-view-controls {
+  width: 166px;
+}
+[data-tools="side"] .fog-options { flex-direction: column; width: 100%; }
+[data-tools="side"] .fog-player select { width: 100%; min-height: 27px; }
+@container field (max-width: 610px) {
+  .map-view-controls { top: 4px; left: 5px; max-width: calc(100% - 105px); }
+  .map-surface[data-tools="side"] .map-view-controls { width: 130px; }
+  .map-surface[data-tools="top"] .map-tools { top: 5px; right: 5px; }
+  .map-surface[data-tools="top"] .map-tools button { width: 28px; height: 28px; }
+  .fog-toggle { padding-inline: 5px; font-size: .9em; }
+  [data-tools="top"] .fog-perspective { --track: 136px; --gap: 5px; }
+  [data-tools="top"] .fog-switch { height: 26px; }
+  [data-tools="top"] .fog-stop svg { width: 21px; height: 21px; }
+  .fog-caption { font-size: .9em; }
+  .fog-toggle svg { display: none; }
+  .map-view-controls .fog-player select { font-size: .9em; padding-inline: 2px; }
+}
+@container field (max-width: 470px) {
+  [data-tools="top"] .fog-toggle[aria-pressed="true"] span { display: none; }
+  [data-tools="top"] .fog-toggle svg { display: block; }
+}
+@container field (max-width: 405px) {
+  [data-tools="top"] .fog-caption { display: none; }
+  [data-tools="top"] .fog-perspective { width: var(--track); }
+  [data-tools="top"] .fog-switch { width: 100%; }
+}

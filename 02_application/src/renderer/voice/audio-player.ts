@@ -20,15 +20,27 @@ type QueueItem = {
 };
 
 export class VoiceAudioPlayer {
-  private readonly audioContext: AudioContext;
+  private audioContext?: AudioContext;
   private queue: QueueItem[] = [];
   private currentSource: AudioBufferSourceNode | null = null;
   private currentItem: QueueItem | null = null;
   private playing = false;
   private nextTag = 1;
 
-  constructor(audioContext: AudioContext) {
+  constructor(audioContext?: AudioContext) {
     this.audioContext = audioContext;
+  }
+
+  // Request playback inside the preview click, before waiting for inference.
+  prepare(): void {
+    this.audioContext ??= new AudioContext();
+    if (this.audioContext.state === "suspended") void this.audioContext.resume().catch(() => {});
+  }
+
+  dispose(): void {
+    this.stopAll();
+    if (this.audioContext) void this.audioContext.close().catch(() => {});
+    this.audioContext = undefined;
   }
 
   /**
@@ -89,6 +101,7 @@ export class VoiceAudioPlayer {
     }
     this.playing = true;
     this.currentItem = next;
+    this.audioContext ??= new AudioContext();
 
     if (this.audioContext.state === "suspended") {
       try {
@@ -98,6 +111,7 @@ export class VoiceAudioPlayer {
       }
     }
 
+    if (this.currentItem !== next) return;
     const buffer = this.audioContext.createBuffer(
       1,
       next.audio.samples.length,
@@ -116,9 +130,9 @@ export class VoiceAudioPlayer {
     this.currentSource = source;
 
     source.onended = () => {
+      source.disconnect();
+      gain.disconnect();
       if (this.currentSource === source) {
-        source.disconnect();
-        gain.disconnect();
         this.currentSource = null;
         this.currentItem = null;
         this.playing = false;

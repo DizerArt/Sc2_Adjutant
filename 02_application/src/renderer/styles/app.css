@@ -74,18 +74,6 @@ body {
   padding: 0;
 }
 
-/* The compact window is narrower than the docked viewport, which would trip
-   the responsive @media rule and stack the panels into a single column. Pin
-   the workspace to its desktop column layout so the block stays pixel-
-   identical to the docked view — nothing reflows. */
-.app-frame-compact .workspace {
-  grid-template-columns: minmax(0, 1fr) 328px;
-}
-
-.app-frame-compact .workspace-current-match {
-  grid-template-columns: minmax(0, 1fr);
-}
-
 /* The frameless compact window has no title bar to grab, so the panel
    headings double as drag handles for repositioning it. */
 .app-frame-compact .panel-heading {
@@ -161,6 +149,7 @@ body {
 }
 
 .window-titlebar-drag {
+  height: 100%;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -239,7 +228,8 @@ input:disabled {
 
 .app-shell {
   display: grid;
-  grid-template-columns: 240px minmax(0, 1fr);
+  grid-template-columns: clamp(182px, 16.3vw, 276px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   min-height: 0;
   height: 100%;
   overflow: hidden;
@@ -524,8 +514,8 @@ h3 {
 }
 
 .nav-list::before {
-  /* Section header above the nav buttons — read as "NAVIGATION". */
-  content: "NAVIGATION";
+  content: attr(aria-label);
+  text-transform: uppercase;
   display: block;
   margin-bottom: 4px;
   color: #ffd86b;
@@ -974,7 +964,8 @@ h3 {
 
 .workspace {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 328px;
+  grid-template-columns: minmax(0, 1fr) clamp(284px, 23vw, 412px);
+  grid-template-rows: minmax(0, 1fr);
   gap: 14px;
   height: 100%;
   min-height: 0;
@@ -994,8 +985,9 @@ h3 {
   padding: 12px;
 }
 
-.workspace > .panel:nth-child(2) {
-  align-content: start;
+.workspace > .secondary-panel {
+  grid-template-rows: auto minmax(0, 1fr);
+  min-width: 0;
   height: 100%;
   gap: 10px;
   min-height: 0;
@@ -1009,7 +1001,8 @@ h3 {
 }
 
 .primary-panel {
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  container: dossier / inline-size;
+  grid-template-rows: auto minmax(0, 1fr);
   gap: 8px;
   min-height: 0;
   overflow: hidden;
@@ -1157,25 +1150,6 @@ h3 {
   gap: 10px;
 }
 
-.voice-settings-layout {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.voice-settings-layout .settings-form {
-  max-width: 1100px;
-}
-
-.voice-preview-actions {
-  gap: 8px;
-}
-
-.voice-preview-button {
-  min-height: 30px;
-  padding: 0 14px;
-  font-size: 0.72rem;
-  letter-spacing: 0.14em;
-}
-
 .voice-warning {
   margin: 0;
   padding: 8px 10px;
@@ -1224,7 +1198,7 @@ h3 {
   box-shadow: 0 0 8px rgba(110, 220, 150, 0.6);
 }
 
-.voice-runtime-status-value[data-kind="loading"] .voice-runtime-status-dot {
+.voice-runtime-status-value:is([data-kind="loading"],[data-kind="synthesizing"]) .voice-runtime-status-dot {
   background: rgba(255, 210, 120, 0.95);
   box-shadow: 0 0 8px rgba(255, 210, 120, 0.6);
   animation: voice-status-pulse 1.2s ease-in-out infinite;
@@ -1239,7 +1213,7 @@ h3 {
   color: rgba(160, 230, 180, 0.95);
 }
 
-.voice-runtime-status-value[data-kind="loading"] {
+.voice-runtime-status-value:is([data-kind="loading"],[data-kind="synthesizing"]) {
   color: rgba(255, 220, 140, 0.9);
 }
 
@@ -1508,8 +1482,9 @@ h3 {
 }
 
 .list-section {
-  display: grid;
-  grid-template-rows: auto auto auto minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
   gap: 8px;
   min-height: 0;
 }
@@ -1546,7 +1521,7 @@ h3 {
 
 .list-controls {
   display: grid;
-  grid-template-columns: repeat(3, max-content) minmax(0, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
   gap: 6px;
   align-items: center;
 }
@@ -1563,7 +1538,7 @@ h3 {
 }
 
 .list-controls select {
-  width: 96px;
+  width: 100%;
 }
 
 .opponent-marker-filter {
@@ -1725,6 +1700,8 @@ h3 {
   overflow: hidden;
 }
 
+.replay-error { margin: 0; overflow-wrap: anywhere; }
+
 .info-layout {
   display: flex;
   flex-direction: column;
@@ -1777,6 +1754,11 @@ h3 {
 
 .info-paragraph + .info-paragraph {
   margin-top: 4px;
+}
+
+.info-replays > .info-paragraph {
+  margin-bottom: 12px;
+  color: #b0dcf5;
 }
 
 .info-support {
@@ -2045,6 +2027,42 @@ h3 {
     0 0 10px rgba(255, 216, 107, 0.22);
 }
 
+.settings-view {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-width: 0;
+  gap: 12px;
+}
+
+.settings-tabs {
+  width: min(100%, 960px);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.settings-tabs button {
+  min-width: 0;
+  padding: 6px 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 36px;
+  font-size: 0.76rem;
+  letter-spacing: 0.09em;
+}
+
+.settings-tabs button:focus-visible {
+  outline: 2px solid #79cfff;
+  outline-offset: -2px;
+}
+
+.settings-tab-panel {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding-bottom: 2px;
+}
+
 .settings-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 320px;
@@ -2052,6 +2070,49 @@ h3 {
   height: 100%;
   min-height: 0;
   overflow: hidden;
+}
+
+.settings-tab-panel > :is(.settings-layout, .diagnostics-layout) {
+  height: auto;
+  align-content: start;
+  overflow: visible;
+}
+
+.settings-tab-panel .voice-settings-layout .settings-form {
+  overflow: visible;
+  grid-row: auto;
+}
+
+.match-navigation small {
+  grid-column: 2;
+  color: #a4b9ce;
+  font-size: 0.75rem;
+  font-weight: 400;
+  line-height: 1.4;
+}
+
+.desktop-overlay-label {
+  margin: 12px 0 2px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(121, 207, 255, 0.2);
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: #dce6f4;
+}
+
+.settings-layout.player-profile-settings {
+  align-items: start;
+  grid-auto-rows: max-content;
+}
+
+.player-profile-settings > .settings-form {
+  min-width: 0;
+  overflow: visible;
+}
+
+.player-profile-settings .source-settings {
+  min-width: 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 .danger-zone {
@@ -2326,6 +2387,8 @@ h3 {
 .opponent-list,
 .match-list {
   display: grid;
+  grid-auto-rows: max-content;
+  align-content: start;
   gap: 8px;
   min-height: 0;
   overflow-y: auto;
@@ -3203,27 +3266,7 @@ h3 {
   color: #ff9a9a;
 }
 
-@media (max-width: 1180px) {
-  .workspace {
-    grid-template-columns: 1fr;
-  }
-
-  .workspace > .panel:nth-child(2) {
-    max-width: none;
-  }
-}
-
 @media (max-width: 860px) {
-  .app-shell {
-    grid-template-columns: 1fr;
-  }
-
-  .sidebar {
-    border-right: 0;
-    border-bottom: 1px solid rgba(121, 207, 255, 0.18);
-  }
-
-  .status-grid,
   .profile-details {
     grid-template-columns: 1fr;
   }
@@ -3234,7 +3277,6 @@ h3 {
   }
 
   .note-input-row,
-  .list-controls,
   .profile-edit-grid,
   .settings-row {
     grid-template-columns: 1fr;
@@ -3325,3 +3367,59 @@ h3 {
   max-height: 260px;
   overflow-y: auto;
 }
+
+/* Compose releases. The Info marker also stays visible with horizontal navigation. */
+.nav-item[data-update="available"] {
+  box-shadow: inset 0 -2px #ffd664, inset 0 0 17px #ffc23422;
+  color: #ffe28c;
+}
+.nav-item[data-update="available"]::after {
+  content: "";
+  display: inline-block;
+  margin-inline-start: .45em;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #ffe577;
+  box-shadow: 0 0 8px #f4b241;
+}
+.compose-update, .compose-update-info {
+  display: flex;
+  gap: 5px 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  color: #a4c4da;
+  font-size: .79rem;
+  line-height: 1.36;
+}
+.compose-update .sidebar-update-link,
+.compose-update-info .sidebar-update-link {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .45em;
+  cursor: pointer;
+}
+.compose-update .sidebar-update-link:disabled,
+.compose-update-info .sidebar-update-link:disabled { cursor: default; opacity: .8; }
+.compose-update[data-available="true"], .compose-update-info[data-available="true"] { color: #ffd86a; }
+:is(.compose-update,.compose-update-info)[data-available="true"] .sidebar-update-link {
+  color: #ffe695;
+  border-color: #efc555;
+  background: linear-gradient(180deg,#66471477,#231c0c99);
+}
+:is(.compose-update,.compose-update-info)[data-error="true"] { color: #ffa08c; }
+.compose-update:has([role="status"]) { justify-content: flex-end; text-align: right; font-size: .68rem; }
+.compose-update-info { margin-block: 10px; }
+.compose-update-info small { flex: 1 1 100%; color: #9fb6cf; font-size: .8rem; }
+.compose-update-info .sidebar-update-link { padding: .5em 1em; font-size: .73rem; }
+
+/* Keep the current version and action legible in the narrow side column. */
+.sidebar-version-row:has(.compose-update) { flex-wrap: wrap; row-gap: 5px; }
+.sidebar-version-row .sidebar-version-label { min-width: max-content; }
+.sidebar-version-row:has(.compose-update [role="status"]) .sidebar-version-label { font-size: 0; letter-spacing: 0; }
+.sidebar-version-row:has(.compose-update [role="status"]) .sidebar-version-label strong { font-size: .68rem; }
+.sidebar-version-row .compose-update { margin-inline-start: auto; min-width: 0; }
+.sidebar-version-row .compose-update:has([role="status"]) { display: contents; }
+.sidebar-version-row .compose-update .sidebar-update-link { margin-inline-start: auto; letter-spacing: .06em; padding-inline: 7px; }
+.sidebar-version-row .compose-update [role="status"] { flex: 1 0 100%; text-align: center; }

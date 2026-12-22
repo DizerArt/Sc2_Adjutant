@@ -1,22 +1,30 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "SC2 Adjutant Compose",
-  "version": "1.1.11",
+  "version": "2.0.0",
   "identifier": "com.dizerart.sc2companion.compose",
   "build": {
     "beforeDevCommand": "npm run dev:renderer",
     "devUrl": "http://127.0.0.1:5173",
-    "beforeBuildCommand": "npm run build:compose-resources",
+    "beforeBuildCommand": "npm run voice:download:all && npm run build:compose-resources",
     "frontendDist": "../dist-renderer"
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEEyQkU2RjhGMTgzNDhBRjAKUldUd2lqUVlqMisrb3VoVm0xZDlUT2x5TGY3VHBPMU5WRGh0RFFiSS9CVFd4U0FheUIvMzBIVmYK",
+      "requireSignedVersion": true,
+      "windows": { "installMode": "passive" }
+    }
   },
   "app": {
     "windows": [{
       "label": "main", "title": "SC2 Adjutant Compose",
-      "width": 1469, "height": 860, "minWidth": 1000, "minHeight": 650,
-      "decorations": false, "resizable": false, "visible": false
+      "width": 1469, "height": 860, "minWidth": 760, "minHeight": 520,
+      "center": true, "preventOverflow": true,
+      "decorations": false, "resizable": true, "maximizable": true, "visible": false
     }],
     "security": {
-      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' http://voice-model.localhost voice-model: blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://127.0.0.1:*; frame-src 'self' http://127.0.0.1:*; media-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost http://voice-model.localhost voice-model:; worker-src 'self' blob:",
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' http://voice-model.localhost voice-model: blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-src 'none'; media-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost http://voice-model.localhost voice-model:; worker-src 'self' blob:",
       "capabilities": ["desktop"]
     }
   },
@@ -27,12 +35,16 @@
     "resources": {
       "../resources/compose-runtime/": "compose-runtime/",
       "../resources/map-bank/": "map-bank/",
-      "../resources/voice-wasm/": "voice-wasm/",
-      "../resources/voice-models/": "voice-models/",
-      "../dist-obs/": "obs-web/"
+      "../resources/voice-wasm/ort-wasm-simd-threaded.mjs": "voice-wasm/ort-wasm-simd-threaded.mjs",
+      "../resources/voice-wasm/ort-wasm-simd-threaded.wasm": "voice-wasm/ort-wasm-simd-threaded.wasm",
+      "../resources/voice-wasm/piper_phonemize.data": "voice-wasm/piper_phonemize.data",
+      "../resources/voice-wasm/piper_phonemize.wasm": "voice-wasm/piper_phonemize.wasm",
+      "../resources/voice-models/*.onnx": "voice-models/",
+      "../resources/voice-models/*.onnx.json": "voice-models/",
+      "../resources/voice-models/README.md": "voice-models/README.md"
     },
     "windows": {
-      "nsis": { "installMode": "currentUser", "languages": ["English", "Russian"], "displayLanguageSelector": true },
+      "nsis": { "installMode": "currentUser", "languages": ["English", "Russian", "German"], "displayLanguageSelector": true },
       "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true }
     }
   }

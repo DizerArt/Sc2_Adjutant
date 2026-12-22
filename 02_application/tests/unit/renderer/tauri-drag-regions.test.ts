@@ -92,7 +92,7 @@ describe("native window drag regions", () => {
     installDragRegions(document.target, startDragging);
     for (const overrides of [
       { target: targetFor([".window-titlebar-drag"], true) },
-      { target: targetFor([]) }, { button: 2 }, { defaultPrevented: true },
+      { target: targetFor([]) }, { button: 2 }, { detail: 2 }, { defaultPrevented: true },
       { altKey: true }, { ctrlKey: true }, { metaKey: true }, { shiftKey: true }
     ]) {
       expect(document.mouseDown(overrides).preventDefault).not.toHaveBeenCalled();

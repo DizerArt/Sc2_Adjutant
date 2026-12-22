@@ -1,5 +1,9 @@
 //! Transactional local storage with a one-time, non-destructive legacy import.
 //! Original CSV/XML/JSON bytes are never rewritten by the compose runtime.
+pub(crate) mod notebook;
+#[cfg(any(feature = "desktop", test))]
+mod usage;
+
 use crate::domain;
 use quick_xml::Reader;
 use quick_xml::events::Event;
@@ -19,6 +23,112 @@ pub struct Store {
 #[cfg(test)]
 mod cache_persistence_tests {
     use super::*;
+    #[test]
+    fn speech_preferences_survive_restart_and_ignore_mismatched_models() {
+        let profile = tempfile::tempdir().unwrap();
+        let db = Store::open(profile.path().into()).unwrap();
+        let defaults = db.settings().unwrap();
+        assert_eq!(defaults["voice"]["languageMode"], "auto");
+        assert_eq!(defaults["voice"]["voiceEn"], "en_US-amy-medium");
+        assert_eq!(defaults["voice"]["voiceRu"], "ru_RU-natasha-medium");
+        db.save_settings(json!({"language":"en","voice":{
+            "enabled":true, "voiceEn":"en_US-glados", "voiceRu":"ru_RU-irina-medium",
+            "languageMode":"ru", "adjutantMix":0.35
+        }}))
+        .unwrap();
+        drop(db);
+
+        let db = Store::open(profile.path().into()).unwrap();
+        let restored = db.settings().unwrap();
+        assert_eq!(restored["language"], "en");
+        assert_eq!(restored["voice"]["enabled"], true);
+        assert_eq!(restored["voice"]["adjutantMix"], 0.35);
+        let saved = db
+            .save_settings(json!({"voice":{
+                "voiceEn":"ru_RU-natasha-medium", "voiceRu":"en_US-glados",
+                "languageMode":"other", "adjutantMix":2
+            }}))
+            .unwrap();
+        assert_eq!(saved["voice"]["voiceEn"], "en_US-glados");
+        assert_eq!(saved["voice"]["voiceRu"], "ru_RU-irina-medium");
+        assert_eq!(saved["voice"]["languageMode"], "ru");
+        assert_eq!(saved["voice"]["adjutantMix"], 1.0);
+        let changed = db.save_settings(json!({"language":"ru"})).unwrap();
+        assert_eq!(changed["voice"], saved["voice"]);
+    }
+
+    #[test]
+    fn current_match_navigation_is_enabled_by_default_and_persists_independently() {
+        let profile = tempfile::tempdir().unwrap();
+        let db = Store::open(profile.path().into()).unwrap();
+        assert_eq!(db.settings().unwrap()["autoSwitchToCurrentMatch"], true);
+        db.save_settings(json!({"autoSwitchToCurrentMatch":false}))
+            .unwrap();
+        db.save_settings(json!({"autoRefinePositions":true,"voice":{"enabled":true}}))
+            .unwrap();
+        assert!(
+            db.save_settings(json!({"autoSwitchToCurrentMatch":"false"}))
+                .is_err()
+        );
+        drop(db);
+        let db = Store::open(profile.path().into()).unwrap();
+        assert_eq!(db.settings().unwrap()["autoSwitchToCurrentMatch"], false);
+        let updated = db
+            .save_settings(json!({"autoSwitchToCurrentMatch":true}))
+            .unwrap();
+        assert_eq!(updated["autoSwitchToCurrentMatch"], true);
+        assert_eq!(updated["autoRefinePositions"], true);
+        assert_eq!(updated["voice"]["enabled"], true);
+    }
+
+    #[test]
+    fn coach_size_counts_utf8_and_purge_is_independent_of_replays_and_keys() {
+        let profile = tempfile::tempdir().unwrap();
+        let db = Store::open(profile.path().into()).unwrap();
+        let key = "f".repeat(64);
+        let scope = format!("v1.1:{key}:1:ru");
+        let body = json!({"review":{"summary":"Газ и минералы"}});
+        let facts = json!({"id":key});
+        db.save_postmatch(&key, &facts, &facts).unwrap();
+        db.save_coach_preferences("gpt-5.4-mini", "ru", None)
+            .unwrap();
+        db.replace_encrypted_key("openai", Some(b"synthetic ciphertext"))
+            .unwrap();
+        db.save_settings(json!({"autoRefinePositions":false}))
+            .unwrap();
+        db.save_settings(json!({"playerName":"Test"})).unwrap();
+        assert!(
+            db.save_settings(json!({"autoRefinePositions":"no"}))
+                .is_err()
+        );
+        assert!(db.save_coach_run(&key, &scope, &body).unwrap());
+        assert_eq!(
+            db.coach_cache_stats().unwrap(),
+            json!({"count":1,"bytes":scope.len()+body.to_string().len()})
+        );
+        assert!(
+            db.save_coach_run(&key, &format!("v2.0:{key}:2:en"), &body)
+                .unwrap()
+        );
+        db.clear_coach_cache().unwrap();
+        db.clear_coach_cache().unwrap();
+        drop(db);
+        let db = Store::open(profile.path().into()).unwrap();
+        assert_eq!(
+            db.coach_cache_stats().unwrap(),
+            json!({"count":0,"bytes":0})
+        );
+        assert_eq!(db.postmatch_facts(&key).unwrap(), Some(facts.clone()));
+        assert_eq!(db.postmatch_latest().unwrap(), facts);
+        assert!(db.coach_runs(&scope).unwrap().is_empty());
+        assert_eq!(db.coach_preferences().unwrap()["language"], "ru");
+        assert_eq!(
+            db.encrypted_key("openai").unwrap().unwrap(),
+            b"synthetic ciphertext"
+        );
+        assert_eq!(db.settings().unwrap()["autoRefinePositions"], false);
+    }
+
     #[test]
     fn source_cache_commits_with_records_and_survives_restart_without_partial_replacement() {
         let profile = tempfile::tempdir().unwrap();
@@ -51,11 +161,16 @@ impl Store {
             .map_err(error)?;
         database.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
             CREATE TABLE IF NOT EXISTS compose_records(kind TEXT NOT NULL,id TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(kind,id));
-            CREATE TABLE IF NOT EXISTS compose_meta(key TEXT PRIMARY KEY,body TEXT NOT NULL);").map_err(error)?;
+            CREATE TABLE IF NOT EXISTS compose_meta(key TEXT PRIMARY KEY,body TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS compose_credentials(provider TEXT PRIMARY KEY, ciphertext BLOB NOT NULL);
+            CREATE TABLE IF NOT EXISTS compose_coach_runs(seq INTEGER PRIMARY KEY,scope TEXT NOT NULL,body TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS compose_coach_scope ON compose_coach_runs(scope,seq);").map_err(error)?;
         let store = Self {
             root,
             database: Mutex::new(database),
         };
+        #[cfg(any(feature = "desktop", test))]
+        store.ensure_usage_ledger()?;
         store.import_legacy()?;
         Ok(store)
     }
@@ -70,6 +185,41 @@ impl Store {
             .map_err(|_| "Storage lock poisoned".to_string())
     }
 
+    // Separate from settings, legacy exports, replay caches and worker snapshots.
+    #[cfg(any(feature = "desktop", test))]
+    pub(crate) fn encrypted_key(&self, provider: &str) -> Result<Option<Vec<u8>>, String> {
+        self.lock()?
+            .query_row(
+                "SELECT ciphertext FROM compose_credentials WHERE provider=?1",
+                [provider],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| "key_store".into())
+    }
+
+    #[cfg(any(feature = "desktop", test))]
+    pub(crate) fn replace_encrypted_key(
+        &self,
+        provider: &str,
+        ciphertext: Option<&[u8]>,
+    ) -> Result<(), String> {
+        let db = self.lock()?;
+        match ciphertext {
+            Some(data) => db.execute(
+                "INSERT INTO compose_credentials(provider,ciphertext) VALUES(?1,?2)
+                 ON CONFLICT(provider) DO UPDATE SET ciphertext=excluded.ciphertext",
+                params![provider, data],
+            ),
+            None => db.execute(
+                "DELETE FROM compose_credentials WHERE provider=?1",
+                [provider],
+            ),
+        }
+        .map(|_| ())
+        .map_err(|_| "key_store".into())
+    }
+
     pub fn records(&self, kind: &str) -> Result<Vec<Value>, String> {
         check_kind(kind)?;
         let db = self.lock()?;
@@ -81,6 +231,21 @@ impl Store {
             .map_err(error)?;
         text.map(|v| serde_json::from_str(&v.map_err(error)?).map_err(error))
             .collect()
+    }
+
+    pub(crate) fn record(&self, kind: &str, id: &str) -> Result<Option<Value>, String> {
+        check_kind(kind)?;
+        let text: Option<String> = self
+            .lock()?
+            .query_row(
+                "SELECT body FROM compose_records WHERE kind=?1 AND id=?2",
+                params![kind, id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(error)?;
+        text.map(|body| serde_json::from_str(&body).map_err(error))
+            .transpose()
     }
 
     pub fn save_record(&self, kind: &str, record: Value) -> Result<(), String> {
@@ -156,6 +321,92 @@ impl Store {
             .transpose()
             .map(|value| value.unwrap_or(Value::Null))
     }
+    #[cfg(any(feature = "desktop", test))]
+    pub(crate) fn coach_preferences(&self) -> Result<Value, String> {
+        let data: Option<String> = self
+            .lock()?
+            .query_row(
+                "SELECT body FROM compose_meta WHERE key='coach-preferences-v1'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(error)?;
+        data.map(|s| serde_json::from_str(&s).map_err(error))
+            .transpose()
+            .map(|v| v.unwrap_or(Value::Null))
+    }
+
+    #[cfg(any(feature = "desktop", test))]
+    pub(crate) fn save_coach_preferences(
+        &self,
+        model: &str,
+        language: &str,
+        tag_model: Option<&str>,
+    ) -> Result<(), String> {
+        self.lock()?.execute(
+            "INSERT INTO compose_meta(key,body) VALUES('coach-preferences-v1',?1) ON CONFLICT(key) DO UPDATE SET body=excluded.body",
+            [json!({"model":model, "language":language,"tagModel":tag_model}).to_string()]
+        ).map_err(error)?;
+        Ok(())
+    }
+
+    // Logical size of the saved text and scope, in UTF-8 bytes. SQLite pages
+    // are shared with match history, and can be reused after clearing reviews.
+    #[cfg(any(feature = "desktop", test))]
+    pub(crate) fn coach_cache_stats(&self) -> Result<Value, String> {
+        self.lock()?.query_row(
+            "SELECT count(*), coalesce(sum(length(CAST(scope AS BLOB)) + length(CAST(body AS BLOB))), 0)
+             FROM compose_coach_runs",
+            [],
+            |r| Ok(json!({"count":r.get::<_,i64>(0)?, "bytes":r.get::<_,i64>(1)?}))
+        ).map_err(error)
+    }
+
+    #[cfg(any(feature = "desktop", test))]
+    pub(crate) fn clear_coach_cache(&self) -> Result<(), String> {
+        self.lock()?
+            .execute("DELETE FROM compose_coach_runs", [])
+            .map_err(error)?;
+        Ok(())
+    }
+
+    // Only the validated response, public model id and usage are persisted.
+    // An in-flight response must not recreate data removed by clearStats.
+    #[cfg(any(feature = "desktop", test))]
+    pub(crate) fn save_coach_run(
+        &self,
+        id: &str,
+        scope: &str,
+        run: &Value,
+    ) -> Result<bool, String> {
+        let rows = self
+            .lock()?
+            .execute(
+                "INSERT INTO compose_coach_runs(scope,body) SELECT ?1,?2 WHERE EXISTS (
+                SELECT 1 FROM compose_meta WHERE key=?3
+             )",
+                params![scope, run.to_string(), format!("postmatch-facts-v1:{id}")],
+            )
+            .map_err(error)?;
+        Ok(rows == 1)
+    }
+
+    #[cfg(any(feature = "desktop", test))]
+    pub(crate) fn coach_runs(&self, scope: &str) -> Result<Vec<Value>, String> {
+        let db = self.lock()?;
+        let mut query = db
+            .prepare(
+                "SELECT body FROM compose_coach_runs WHERE scope=?1 ORDER BY seq DESC LIMIT 50",
+            )
+            .map_err(error)?;
+        query
+            .query_map([scope], |r| r.get::<_, String>(0))
+            .map_err(error)?
+            .map(|row| serde_json::from_str(&row.map_err(error)?).map_err(error))
+            .collect()
+    }
+
     pub fn postmatch_facts(&self, id: &str) -> Result<Option<Value>, String> {
         if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("Invalid post-match cache identity".into());
@@ -210,12 +461,27 @@ impl Store {
         let mut db = self.lock()?;
         let tx = db.transaction().map_err(error)?;
         tx.execute(
-            "INSERT INTO compose_meta(key,body) VALUES(?1,?2) ON CONFLICT(key) DO NOTHING",
-            params![format!("postmatch-facts-v1:{id}"), body],
+            "INSERT INTO compose_meta(key,body) VALUES(?1,?2)
+             ON CONFLICT(key) DO UPDATE SET body=excluded.body
+             WHERE ?3 > COALESCE(json_extract(compose_meta.body,'$.story.tracker_revision'), 1)",
+            params![
+                format!("postmatch-facts-v1:{id}"),
+                body,
+                crate::postmatch::tracker_revision(facts)
+            ],
         )
         .map_err(error)?;
         tx.execute("INSERT INTO compose_meta(key,body) VALUES('postmatch-latest-v1',?1) ON CONFLICT(key) DO UPDATE SET body=excluded.body",[latest.to_string()]).map_err(error)?;
         tx.commit().map_err(error)
+    }
+
+    // Keep retired settings intact on disk when an older profile is opened.
+    // They never enter the current UI, worker snapshots or incoming updates.
+    fn active_settings(mut settings: Value) -> Value {
+        if let Some(fields) = settings.as_object_mut() {
+            fields.remove("obsOverlay");
+        }
+        settings
     }
 
     pub fn settings(&self) -> Result<Value, String> {
@@ -229,7 +495,9 @@ impl Store {
             .optional()
             .map_err(error)?;
         match text {
-            Some(text) => serde_json::from_str(&text).map_err(error),
+            Some(text) => serde_json::from_str(&text)
+                .map(Self::active_settings)
+                .map_err(error),
             None => Ok(domain::default_settings()),
         }
     }
@@ -249,26 +517,26 @@ impl Store {
             Some(text) => serde_json::from_str(&text).map_err(error)?,
             None => domain::default_settings(),
         };
-        let settings = domain::update_settings(&current, &input)?;
+        let settings = domain::update_settings(&current, &Self::active_settings(input))?;
         tx.execute("INSERT INTO compose_meta(key,body) VALUES('settings',?1) ON CONFLICT(key) DO UPDATE SET body=excluded.body",[settings.to_string()]).map_err(error)?;
         tx.commit().map_err(error)?;
-        Ok(settings)
+        Ok(Self::active_settings(settings))
     }
 
     pub fn handle(&self, command: &str, payload: Value) -> Result<Value, String> {
         match command {
             "getSettings" => Ok(json!({"settings":self.settings()?})),
-            "saveSettings" => {
-                if payload.get("obsOverlay").is_some() {
-                    return Err("Use dedicated OBS settings commands".into());
-                }
-                Ok(json!({"settings":self.save_settings(payload)?}))
-            }
+            "saveSettings" => Ok(json!({"settings":self.save_settings(payload)?})),
             "listOpponents" | "listKnownOpponents" => {
                 let mut values = self.records("opponents")?;
                 values.sort_by(|a, b| date(b).cmp(date(a)));
                 Ok(json!({"opponents":values}))
             }
+            "listNotebook" => Ok(json!(self.records("notebook")?)),
+            "listMapMarks" => Ok(json!(self.records("mapMarks")?)),
+            "setMapMark" => self.set_map_mark(payload),
+            "saveNotebookEntry" => self.save_notebook_entry(payload),
+            "removeNotebookEntry" => self.remove_notebook_entry(payload),
             "listMatches" => {
                 let opponents = self.records("opponents")?;
                 let mut matches = self.records("matches")?;
@@ -297,7 +565,11 @@ impl Store {
                 });
                 Ok(json!({"candidates":candidates}))
             }
-            "addOpponentNote" | "removeOpponentNote" | "updateOpponentProfile" => {
+            "addOpponentNote"
+            | "editOpponentNote"
+            | "removeOpponentNote"
+            | "editStrategyTags"
+            | "updateOpponentProfile" => {
                 let id = required_text(&payload, "opponentId")?;
                 let value = self
                     .records("opponents")?
@@ -306,7 +578,14 @@ impl Store {
                     .ok_or("Opponent not found")?;
                 let updated = if command == "updateOpponentProfile" {
                     domain::edit_opponent(value, &payload)?
+                } else if command == "editStrategyTags" {
+                    domain::edit_strategy_tags(value, &payload)?
                 } else {
+                    if command == "editOpponentNote"
+                        && (!payload["expectedNote"].is_string() || !payload["noteIndex"].is_u64())
+                    {
+                        return Err("note_conflict".into());
+                    }
                     domain::change_note(value, &payload, command == "removeOpponentNote")?
                 };
                 self.save_record("opponents", updated.clone())?;
@@ -329,6 +608,8 @@ impl Store {
                 let mut db = self.lock()?;
                 let tx = db.transaction().map_err(error)?;
                 tx.execute("DELETE FROM compose_records WHERE kind IN ('opponents','matches','candidates')",[]).map_err(error)?;
+                tx.execute("DELETE FROM compose_coach_runs", [])
+                    .map_err(error)?;
                 tx.execute("DELETE FROM compose_meta WHERE key='postmatch-latest-v1' OR key LIKE 'postmatch-facts-v1:%'",[]).map_err(error)?;
                 tx.commit().map_err(error)?;
                 Ok(json!({"clearedAt":domain::now()}))
@@ -520,7 +801,16 @@ impl Store {
 }
 
 fn check_kind(kind: &str) -> Result<(), String> {
-    if ["opponents", "matches", "candidates", "fixtures"].contains(&kind) {
+    if [
+        "opponents",
+        "matches",
+        "candidates",
+        "fixtures",
+        "notebook",
+        "mapMarks",
+    ]
+    .contains(&kind)
+    {
         Ok(())
     } else {
         Err("Unknown record collection".into())
@@ -1022,6 +1312,45 @@ mod tests {
         drop(store);
         fs::remove_dir_all(dir).unwrap();
     }
+    #[test]
+    fn retired_settings_are_inert_across_profile_edits_and_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = json!({"enabled":true, "width":1920});
+        fs::write(
+            dir.path().join("settings.json"),
+            json!({
+                "language":"ru", "obsOverlay":legacy, "overlayEnabled":true
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let store = Store::open(dir.path().to_path_buf()).unwrap();
+        assert!(store.settings().unwrap().get("obsOverlay").is_none());
+        let saved = store
+            .save_settings(json!({"language":"en","obsOverlay":{"enabled":false}}))
+            .unwrap();
+        assert!(saved.get("obsOverlay").is_none());
+        assert_eq!(saved["overlayEnabled"], true);
+        drop(store);
+        let reopened = Store::open(dir.path().to_path_buf()).unwrap();
+        let active = reopened.settings().unwrap();
+        assert_eq!(active["language"], "en");
+        assert!(active.get("obsOverlay").is_none());
+        let raw: String = reopened
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT body FROM compose_meta WHERE key='settings'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&raw).unwrap()["obsOverlay"],
+            legacy
+        );
+    }
+
     trait ErrorMessage {
         fn unwrap_err_message(self) -> String;
     }

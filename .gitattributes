@@ -6,3 +6,4 @@ art/blender/brat-ok-loading/**/*.blend binary
 art/blender/brat-ok-loading/**/*.png binary
 art/blender/brat-ok-loading/history/** -whitespace
 art/blender/brat-ok-loading/scenes/*/HISTORY.md -whitespace
+services/feedback/** text eol=lf
