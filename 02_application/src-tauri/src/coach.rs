@@ -7,6 +7,7 @@ mod evidence;
 mod level;
 mod model;
 mod provider;
+mod report;
 mod usage;
 pub(crate) use model::{Provider, RouterChoice};
 #[cfg(test)]
@@ -31,11 +32,11 @@ const HISTORY: &str = "coach_storage";
 const LIMIT: usize = 32;
 const INVALID: &str = "coach_invalid";
 const STALE: &str = "replay_changed";
-const STATES: [&str; 5] = ["critical", "behind", "contested", "ahead", "unclear"];
-
 struct Review {
     request: Value,
     references: Vec<u64>,
+    fights: Vec<(u64, u64, u64)>,
+    lost: bool,
     times: Vec<String>,
     build_times: Vec<String>,
     levels: level::Plan,
@@ -127,7 +128,9 @@ pub(crate) fn history(
         .map_err(|_| HISTORY)?;
     // A paid review belongs to the player even after its prompt is retired.
     // The UI can display the smaller v1 response alongside current reviews.
-    for version in ["v2.4", "v2.3", "v2.2", "v2.1", "v2.0", "v1.1", "v1.0"] {
+    for version in [
+        "v2.6", "v2.5", "v2.4", "v2.3", "v2.2", "v2.1", "v2.0", "v1.1", "v1.0",
+    ] {
         if runs.len() >= 50 {
             break;
         }
@@ -355,56 +358,30 @@ fn prepare_with_positions(
         skill.instructions.push('\n');
         skill.instructions.push_str(&terms);
     }
-    // Keep the response language explicit after all optional coaching modules.
+    let lost = result == Some("loss");
+    if lost {
+        skill
+            .instructions
+            .push_str(include_str!("../skills/sc2-replay-coach/loss.md"));
+    } else {
+        skill.instructions.push_str("\nDo not give a rescue strategy, speculative comeback or play-from-behind plan. Coach execution, including mistakes in a win. Treat an unknown outcome as unknown.\n");
+    }
     skill.instructions.push_str(&format!(
-        "\n\nWrite all player-facing prose exclusively in {locale}, including the summary, opening, build changes, practice tables, level estimates, verdict, both recovery plans, fight notes and drill. Use idiomatic {locale} SC2 vocabulary throughout. Preserve JSON keys, enum values, M:SS times and valid battle ids."
+        "\n\nWrite all player-facing prose exclusively in {locale}, including decisions, assessments, practice tables and drill. Use idiomatic {locale} SC2 vocabulary throughout. Preserve JSON keys, enum values, M:SS times and valid battle ids."
     ));
-    // Only observed comparison / battle times may anchor the verdict. The
-    // renderer uses this label to jump back into the same local game.
-    let mut times: Vec<String> = rows(&input["comparison"]["at"])
+    let times = report::timeline(&input, seconds);
+    let fights = rows(&input["selected_engagements"])
         .iter()
-        .chain(
-            rows(&input["selected_engagements"])
-                .iter()
-                .flat_map(|b| [&b["from"], &b["to"]]),
-        )
-        .filter_map(|v| v.as_str().map(str::to_owned))
+        .filter_map(|b| {
+            Some((
+                b["battle"].as_u64()?,
+                evidence::seconds(&b["from"])?,
+                evidence::seconds(&b["to"])?,
+            ))
+        })
         .collect();
-    times.sort_unstable_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
-    times.dedup();
-    let sections = json!({
-        "type":"object","additionalProperties":false,
-        "required":FUNDAMENTALS,
-        "properties":FUNDAMENTALS.iter().map(|&field| (field.to_string(),json!({"type":"string"})))
-            .collect::<serde_json::Map<_,_>>()
-    });
     let build_times = build_order::anchors(&input);
-    let mut schema = json!({"type":"object","additionalProperties":false,
-        "required":["summary","opening","optimization","outlook","opponent_edge","your_edge","fundamentals","advice","drill"],
-        "properties":{
-            "summary":{"type":"string"},
-            "optimization":build_order::schema(&build_times),
-            "opening":{"type":"object","additionalProperties":false,
-                "required":["impact","adjustment"],
-                "properties":{"impact":{"type":"string"},"adjustment":{"type":"string"}}
-            },
-            "outlook":{"type":"object","additionalProperties":false,
-                "required":["state","at","verdict","hold","risk"],
-                "properties":{
-                    "state":{"type":"string","enum":STATES},
-                    "at":{"type":"string","enum":times},
-                    "verdict":{"type":"string"},"hold":{"type":"string"},"risk":{"type":"string"}
-                }
-            },
-            "opponent_edge":{"type":"string"},"your_edge":{"type":["string","null"]},
-            "fundamentals":sections,
-            "advice":{"type":"array","minItems":1,"maxItems":5,
-                "items":{"type":"object","additionalProperties":false,
-                    "required":["battle","tip"],"properties":{
-                        "battle":{"type":"integer","enum":references},"tip":{"type":"string"}}}},
-            "drill":{"type":"string"}
-        }
-    });
+    let mut schema = report::schema(&times, &references, lost, &build_times);
     if let Ok(plan) = &levels {
         schema["properties"]["player_levels"] = plan.schema();
         schema["required"]
@@ -424,6 +401,8 @@ fn prepare_with_positions(
     Ok(Review {
         request,
         references,
+        fights,
+        lost,
         times,
         build_times,
         levels,
@@ -431,15 +410,6 @@ fn prepare_with_positions(
         tracker_revision: crate::postmatch::tracker_revision(facts),
     })
 }
-
-const FUNDAMENTALS: [&str; 6] = [
-    "workers",
-    "production",
-    "bases",
-    "supply",
-    "scouting",
-    "composition",
-];
 
 fn bounded(text: &Value, max: usize) -> Result<&str, String> {
     text.as_str()
@@ -454,55 +424,13 @@ fn response_object(response: &Value) -> Result<Value, String> {
 
 fn parse(response: &Value, review: &Review) -> Result<Value, String> {
     let result = response_object(response)?;
-    let outlook = &result["outlook"];
-    let state = outlook["state"]
-        .as_str()
-        .filter(|s| STATES.contains(s))
-        .ok_or(INVALID)?;
-    let at = outlook["at"]
-        .as_str()
-        .filter(|t| review.times.iter().any(|stamp| stamp == t))
-        .ok_or(INVALID)?;
-    let own_edge = match result.get("your_edge") {
-        Some(Value::Null) => None,
-        Some(edge) => Some(bounded(edge, 1200)?),
-        None => return Err(INVALID.into()),
-    };
-    let summary = bounded(&result["summary"], 1000)?;
-    let opening = &result["opening"];
-    let optimization = build_order::parse(&result["optimization"], &review.build_times)?;
-    let levels = match &review.levels {
+    let mut report = report::parse(&result, review)?;
+    report["optimization"] = build_order::parse(&result["optimization"], &review.build_times)?;
+    report["player_levels"] = match &review.levels {
         Ok(plan) => plan.parse(&result["player_levels"])?,
         Err(reason) => json!({"unavailable":reason}),
     };
-    let items = rows(&result["advice"]);
-    if items.is_empty() || items.len() > 5 {
-        return Err(INVALID.into());
-    }
-    let mut advice = Vec::new();
-    for item in items {
-        let n = item["battle"]
-            .as_u64()
-            .filter(|n| review.references.contains(n))
-            .ok_or(INVALID)?;
-        advice.push(json!({"battle":n,"tip":bounded(&item["tip"],1000)?}));
-    }
-    let mut fundamentals = serde_json::Map::new();
-    for field in FUNDAMENTALS {
-        fundamentals.insert(
-            field.to_owned(),
-            json!(bounded(&result["fundamentals"][field], 1000)?),
-        );
-    }
-    Ok(json!({
-        "summary":summary, "opponent_edge":bounded(&result["opponent_edge"], 1200)?,
-        "your_edge":own_edge, "fundamentals": fundamentals,
-        "optimization":optimization,"player_levels":levels,
-        "opening":{"impact":bounded(&opening["impact"],1200)?, "adjustment":bounded(&opening["adjustment"],1000)?},
-        "outlook":{"state":state,"at":at,"verdict":bounded(&outlook["verdict"],1200)?,"hold":bounded(&outlook["hold"],1400)?,"risk":bounded(&outlook["risk"],1400)?},
-        "advice":advice,
-        "drill":bounded(&result["drill"],800)?
-    }))
+    Ok(report)
 }
 
 fn check_status(code: u16) -> Result<(), &'static str> {
@@ -750,12 +678,12 @@ mod tests {
         assert!(prepare(&example(), 3, "private", &MODELS[0]).is_err());
     }
     fn reply(id: u64) -> Value {
-        json!({"summary":"Summary","drill":"Drill","opponent_edge":"Better scout","your_edge":"More bases",
-            "fundamentals":{"workers":"One","production":"Two","bases":"Three","supply":"Four","scouting":"Five","composition":"Six"},
-            "opening":{"impact":"The pressure stalled","adjustment":"Pull back when the battery finishes"},
+        let area = |grade| json!({"grade":grade,"note":"A concrete habit"});
+        json!({"summary":"Summary","drill":"Drill",
+            "macro":{"workers":area("improve"),"production":area("strong"),"bases":area("unknown"),"supply":area("sound"),"spending":area("improve")},
             "optimization":{"plan":"Early pressure","steps":[{"at":"0:00","change":"Sequence production","why":"Hit earlier"}],"checkpoint":"Verify the first wave","variants":[build_order::sample_plan()]},
             "player_levels":{"unavailable":"format"},
-            "outlook":{"state":"behind","at":"3:30","verdict":"Behind on workers","hold":"Defend the ramp","risk":"Counter down the side."},"advice":[{"battle":id,"tip":"Practice"}]})
+            "advice":[{"at":"3:30","battle":id,"signal":"fix","play":"Lost the builder","why":"Delayed the base","tip":"Practice"}]})
     }
 
     pub(super) const CONNECTIONS: [&str; 6] = [
@@ -841,22 +769,16 @@ mod tests {
         assert!(parse(&response(0), &review).is_ok());
         assert!(parse(&response(6), &review).is_err());
         assert_eq!(parse(&response(7), &review).unwrap(), reply(7));
-        for key in ["at", "verdict", "hold", "risk", "state"] {
-            let mut bad = response(7);
-            let mut text = reply(7);
-            text["outlook"][key] = json!(match key {
-                "at" => "0:02",
-                "state" => "doomed",
-                _ => "  ",
-            });
-            bad["output"][1]["content"][0]["text"] = json!(text.to_string());
-            assert!(parse(&bad, &review).is_err());
-        }
         for path in [
             "/summary",
-            "/opening",
-            "/opening/impact",
-            "/opening/adjustment",
+            "/macro/spending/note",
+            "/macro/bases/grade",
+            "/macro/production",
+            "/advice/0/at",
+            "/advice/0/signal",
+            "/advice/0/why",
+            "/advice/0/play",
+            "/advice/0/tip",
             "/optimization/plan",
             "/optimization/checkpoint",
             "/optimization/steps/0/at",
@@ -872,21 +794,82 @@ mod tests {
             bad["output"][1]["content"][0]["text"] = json!(text.to_string());
             assert!(parse(&bad, &review).is_err());
         }
-        let mut blunt = reply(7);
-        blunt["outlook"]["state"] = json!("critical");
-        blunt["your_edge"] = Value::Null;
-        let mut honest = response(7);
-        honest["output"][1]["content"][0]["text"] = json!(blunt.to_string());
-        assert_eq!(parse(&honest, &review).unwrap(), blunt);
         let mut incomplete = response(7);
-        let mut no_scouting = reply(7);
-        no_scouting["fundamentals"]["scouting"] = json!(" ");
-        let mut bad = response(7);
-        bad["output"][1]["content"][0]["text"] = json!(no_scouting.to_string());
-        assert!(parse(&bad, &review).is_err());
         incomplete["status"] = json!("incomplete");
         assert!(parse(&incomplete, &review).is_err());
         assert!(parse(&json!({"status":"completed","output":[{"type":"message","content":[{"type":"refusal"}]}]}),&review).is_err());
+    }
+
+    fn packet(text: &Value) -> Value {
+        json!({"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":text.to_string()}]}]})
+    }
+
+    #[test]
+    fn only_a_selected_loss_can_request_or_display_a_way_out() {
+        let mut text = reply(7);
+        text["outlook"] = json!({"state":"critical","at":"3:30","verdict":"Behind on workers","hold":"Defend the ramp","risk":null});
+        for locale in ["ru", "en", "de"] {
+            for result in [json!("win"), json!("loss"), Value::Null, json!("tie")] {
+                let mut game = example();
+                game["players"][0]["result"] = result.clone();
+                let r = prepare(&game, 3, locale, &MODELS[0]).unwrap();
+                let schema = &r.request["text"]["format"]["schema"];
+                assert_eq!(
+                    schema["properties"].get("outlook").is_some(),
+                    result == "loss"
+                );
+                assert_eq!(
+                    rows(&schema["required"]).contains(&json!("outlook")),
+                    result == "loss"
+                );
+                assert_eq!(
+                    r.request["instructions"]
+                        .as_str()
+                        .unwrap()
+                        .contains("outlook."),
+                    result == "loss"
+                );
+                if result != "loss" {
+                    assert_eq!(parse(&packet(&text), &r).unwrap(), reply(7));
+                    continue;
+                }
+                assert_eq!(parse(&packet(&text), &r).unwrap(), text);
+                assert!(parse(&packet(&reply(7)), &r).is_err());
+                for key in ["at", "verdict", "hold", "risk", "state"] {
+                    let mut bad = text.clone();
+                    bad["outlook"][key] = json!(match key {
+                        "at" => "0:02",
+                        "state" => "doomed",
+                        _ => " ",
+                    });
+                    assert!(parse(&packet(&bad), &r).is_err());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn anchor_the_decisions_to_the_game_even_with_imperfect_provider_output() {
+        let mut game = example();
+        let mut text = reply(7);
+        let mut earlier = text["advice"][0].clone();
+        earlier["at"] = json!("0:00");
+        earlier["signal"] = json!("keep");
+        text["advice"].as_array_mut().unwrap().push(earlier);
+        let r = prepare(&game, 3, "en", &MODELS[0]).unwrap();
+        let result = parse(&packet(&text), &r).unwrap();
+        assert_eq!(result["advice"][0]["battle"], 0);
+        assert_eq!(result["advice"][0]["signal"], "keep");
+        assert_eq!(result["advice"][1]["battle"], 7);
+        for at in ["99:00", "0:07", "3:80", "2:90", "03:30"] {
+            text["advice"][0]["at"] = json!(at);
+            assert!(parse(&packet(&text), &r).is_err());
+        }
+        game["battles"] = json!([]);
+        game["economy"] = json!([]);
+        let r = prepare(&game, 3, "en", &MODELS[0]).unwrap();
+        assert!(r.times.contains(&"0:00".to_string()));
+        assert!(!r.times.contains(&"999:99".to_string()));
     }
 
     fn duel(workers: u64, patch: &str) -> Value {

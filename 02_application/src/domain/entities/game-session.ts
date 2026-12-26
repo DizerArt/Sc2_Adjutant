@@ -1,3 +1,4 @@
+import { replayProfileUrl } from "../value-objects/sc2-profile.js";
 import { normalizeBattleTag } from "../value-objects/battle-tag.js";
 import { normalizeRace, type Race } from "../value-objects/race.js";
 
@@ -260,7 +261,9 @@ function isMmrLikeKey(key: string): boolean {
 }
 
 function extractProfileLink(player: Record<string, unknown>): string | undefined {
-  return findProfileLink(player, 3) ?? profileLinkFromToon(findToon(player, 3));
+  // A full SC2 toon contains the realm. The opaque two-part client deep
+  // link uses a different identifier and cannot be built from a toon.
+  return replayProfileUrl(findToon(player, 3)) ?? findProfileLink(player, 3);
 }
 
 function findProfileLink(value: unknown, depth: number): string | undefined {
@@ -303,7 +306,7 @@ function findToon(value: unknown, depth: number): string | undefined {
       continue;
     }
 
-    if (/^\d+-S2-\d+-\d+$/.test(candidate.trim())) {
+    if (replayProfileUrl(candidate)) {
       return candidate.trim();
     }
   }
@@ -331,16 +334,6 @@ function normalizeProfileLink(value: string): string | undefined {
 
   const webMatch = trimmed.match(/https?:\/\/starcraft2\.blizzard\.com\/profile\/\d+\/\d+\/\d+/i);
   return webMatch?.[0];
-}
-
-function profileLinkFromToon(toon: string | undefined): string | undefined {
-  const match = toon?.match(/^(\d+)-S2-\d+-(\d+)$/);
-  if (!match) {
-    return undefined;
-  }
-
-  const [, region, profileId] = match;
-  return region && profileId ? `battlenet:://starcraft/profile/${region}/${profileId}` : undefined;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

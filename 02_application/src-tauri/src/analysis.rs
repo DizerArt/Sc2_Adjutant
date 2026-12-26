@@ -235,6 +235,8 @@ pub fn project(mut facts: Value) -> Value {
             "category",
             "ready",
             "hallucination",
+            "killer_pid",
+            "killer_tag",
             "position_tick",
             "upgrade",
         ],

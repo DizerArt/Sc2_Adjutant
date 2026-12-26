@@ -7,7 +7,6 @@ import {
 import { createEnrichmentCandidateSnapshot } from "../../domain/entities/enrichment-candidate-snapshot.js";
 import type { Opponent } from "../../domain/entities/opponent.js";
 import type { OpponentSearchQuery } from "../../domain/ports/opponent-data-source-port.js";
-import type { EnrichmentCandidateRepository } from "../../domain/repositories/enrichment-candidate-repository.js";
 import type { OpponentRepository } from "../../domain/repositories/opponent-repository.js";
 import { normalizeBattleTagKey } from "../../domain/value-objects/battle-tag.js";
 import {
@@ -36,7 +35,6 @@ export type HandleDetectedGameResult = RegisterDetectedGameResult & {
 export type HandleDetectedGameDependencies = RegisterDetectedGameDependencies & {
   readonly opponentRepository: OpponentRepository;
   readonly enrichmentService?: OpponentEnrichmentService;
-  readonly enrichmentCandidateRepository?: EnrichmentCandidateRepository;
 };
 
 export class HandleDetectedGame {
@@ -84,7 +82,10 @@ export class HandleDetectedGame {
     );
 
     await this.dependencies.opponentRepository.save(enrichment.opponent);
-    await this.dependencies.enrichmentCandidateRepository?.replaceForOpponent(registered.opponent.id, snapshots);
+    // An empty response (offline, timeout, or no match) supplies no replacement evidence.
+    if (snapshots.length) {
+      await this.dependencies.enrichmentCandidateRepository?.replaceForOpponent(registered.opponent.id, snapshots);
+    }
 
     return {
       ...registered,

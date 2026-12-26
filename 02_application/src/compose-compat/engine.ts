@@ -107,7 +107,7 @@ export async function executeCompatibility(command: string, payload: Compatibili
       });
     }
   }
-  const enrichmentService = new OpponentEnrichmentService(sources);
+  const enrichmentService = sources.length ? new OpponentEnrichmentService(sources) : undefined;
   let result: unknown;
   if (command === "registerDetectedGame") {
     if (!payload.session) throw new Error("Missing detected session.");

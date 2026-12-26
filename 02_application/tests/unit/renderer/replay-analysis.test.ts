@@ -211,6 +211,16 @@ describe("analysis playback", () => {
     expect(teamBalance(replay.frame(time), [3,6]).minerals).toBeNull();
     expect(teamBalance(replay.frame(8639), [3]).minerals).toBeNull();
   });
+  it("limits available supply per player without clamping used supply or the entire team", () => {
+    const frame = indexReplay(example()).frame(0);
+    const economy = new Map([
+      [3, { tick: 0, pid: 3, cap: 212 * 4096, used: 201 * 4096 }],
+      [6, { tick: 0, pid: 6, cap: 204 * 4096, used: 149.5 * 4096 }]
+    ]);
+    const sample = { ...frame, economy } as typeof frame;
+    expect(teamBalance(sample, [3])).toMatchObject({ used: 201, cap: 200 });
+    expect(teamBalance(sample, [3, 6])).toMatchObject({ used: 350.5, cap: 400 });
+  });
   it("uses only the latest per-team cumulative loss snapshot and avoids partial totals", () => {
     const data = example();
     data.resource_timeline.push(

@@ -130,6 +130,7 @@ async fn offline_rating_audit() {
     assert!(runner.available());
     let mut groups = BTreeMap::<String, Scores>::new();
     let mut matched = BTreeSet::new();
+    let mut excluded = 0;
     for file in scan_replays(&dir).unwrap() {
         if reviews.is_empty() {
             break;
@@ -145,7 +146,38 @@ async fn offline_rating_audit() {
         let facts = postmatch::sanitize(&raw, &id).unwrap();
         assert_eq!(id, postmatch::fingerprint(&file.path).unwrap());
         let players = rows(&facts["players"]);
-        if players.len() != 2 {
+        let events = rows(&facts["story"]["events"]);
+        if players.len() != 2
+            || players[0]["team"] == players[1]["team"]
+            || facts["patch"] == "5.0.16"
+            || facts["blizzard_map"] != true
+            || facts["unscaled"] == true
+            || !players.iter().all(|p| {
+                let worker = match p["race"].as_str() {
+                    Some("Terran") => "SCV",
+                    Some("Protoss") => "Probe",
+                    Some("Zerg") => "Drone",
+                    _ => return false,
+                };
+                p["human"] == true
+                    && events
+                        .iter()
+                        .filter(|e| {
+                            e["owner_pid"] == p["pid"]
+                                && e["tick"] == 0
+                                && e["kind"] == "spawn"
+                                && e["unit"] == worker
+                                && e["ready"] == true
+                                && e["hallucination"] != true
+                        })
+                        .filter_map(|e| e["tag"].as_u64())
+                        .collect::<BTreeSet<_>>()
+                        .len()
+                        == 12
+            })
+        {
+            reviews.remove(&id);
+            excluded += 1;
             continue;
         }
         for ((group, pid), prediction) in reviews.remove(&id).unwrap() {
@@ -158,7 +190,7 @@ async fn offline_rating_audit() {
         matched.insert(id);
     }
     eprintln!(
-        "Matched replays={} unmatched={}",
+        "Matched 12-worker duels={} excluded={excluded} unmatched={}",
         matched.len(),
         reviews.len()
     );

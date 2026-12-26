@@ -310,7 +310,7 @@ fn array(value: &Value, max: usize) -> Result<&Vec<Value>, String> {
 
 /// Keep the replay fingerprint stable for position files and paid reviews.
 /// Only the decoded facts need refreshing when the tracker adds new fields.
-pub(crate) const TRACKER_REVISION: i64 = 6;
+pub(crate) const TRACKER_REVISION: i64 = 7;
 
 pub(crate) fn tracker_revision(value: &Value) -> i64 {
     value["story"]["tracker_revision"]
@@ -328,7 +328,20 @@ pub(crate) fn tracker_current(value: &Value) -> bool {
     }
     let solo_teams =
         value["players"].as_array().map(Vec::len) == value["teams"].as_array().map(Vec::len);
+    // Older tournament games with remapped observer slots could associate
+    // a name with the opponent's units. These fail the metadata/APM join.
+    // Re-read tracker data on demand while retaining the position cache key.
+    let ambiguous_pair = value["players"].as_array().is_some_and(|players| {
+        players.len() == 2
+            && players
+                .iter()
+                .all(|p| p["human"] == true && p["apm"].is_null())
+    });
+    if revision == 6 {
+        return !ambiguous_pair;
+    }
     solo_teams
+        && !ambiguous_pair
         && (revision == 5
             || (revision == 4 && (value["patch"] != "5.0.16" || value["base_build"].is_u64())))
 }
@@ -504,7 +517,7 @@ pub fn sanitize(value: &Value, id: &str) -> Result<Value, String> {
     let mut economy = Vec::new();
     if let Some(raw) = value.get("economy") {
         for row_value in array(raw, 20000)? {
-            let item = row(
+            let mut item = row(
                 row_value,
                 &[
                     "tick",
@@ -525,6 +538,11 @@ pub fn sanitize(value: &Value, id: &str) -> Result<Value, String> {
             number(&item["tick"], 0., ticks, true)?;
             if !item["pid"].as_u64().is_some_and(|p| pids.contains(&p)) {
                 return Err("Unknown economy player".into());
+            }
+            // FoodMade totals all providers, including excess depots, pylons
+            // and overlords. Never truncate actual supply used or team totals.
+            if item["cap"].as_u64().is_some_and(|n| n > 200 * 4096) {
+                item["cap"] = json!(200 * 4096);
             }
             economy.push(item);
         }
@@ -817,6 +835,22 @@ mod tests {
         assert!(data["economy"][0].get("ignored").is_none());
         raw["economy"][0]["lost_gas"] = json!(-5);
         assert!(sanitize(&raw, &id).is_err());
+    }
+
+    #[test]
+    fn supply_capacity_is_per_player_and_does_not_change_supply_used() {
+        let mut raw = fixture();
+        let pid = raw["players"][0]["pid"].clone();
+        raw["economy"] = json!([
+            {"tick":1,"pid":pid,"used":201 * 4096,"cap":212 * 4096},
+            {"tick":2,"pid":pid,"used":145 * 4096,"cap":204 * 4096},
+            {"tick":3,"pid":pid,"used":145 * 4096,"cap":138 * 4096}
+        ]);
+        let data = sanitize(&raw, &"d".repeat(64)).unwrap();
+        assert_eq!(data["economy"][0]["used"], 201 * 4096);
+        assert_eq!(data["economy"][0]["cap"], 200 * 4096);
+        assert_eq!(data["economy"][1]["cap"], 200 * 4096);
+        assert_eq!(data["economy"][2]["cap"], 138 * 4096);
     }
 
     #[test]

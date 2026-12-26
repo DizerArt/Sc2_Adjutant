@@ -622,6 +622,7 @@ export type OpponentRaceProfileProps = {
   readonly opponent: Opponent;
   readonly latestMatch: MatchHistoryItem | undefined;
   readonly liveRace?: Race;
+  readonly inProgress?: boolean;
   readonly liveMmr?: number;
   readonly matches: readonly MatchHistoryItem[];
   readonly onAddInfoClick: (race: Race) => void;
@@ -691,6 +692,7 @@ const OPPONENT_MARKER_SYMBOLS: Record<OpponentMarker, string> = {
 export function OpponentRaceProfile({
   opponent,
   latestMatch,
+  inProgress,
   liveRace,
   liveMmr,
   matches,
@@ -722,6 +724,7 @@ export function OpponentRaceProfile({
     () => opponentMatches(opponent, matches),
     [matches, opponent],
   );
+  const firstMeeting = inProgress && opponentHistory.length === 0;
   const savedProfile = visibleRaceProfile(opponent, selectedRace, raceStats);
   const visibleProfile = liveRace === selectedRace && liveMmr !== undefined
     ? { ...savedProfile, mmrAtLastMatch: liveMmr } : savedProfile;
@@ -1063,8 +1066,8 @@ export function OpponentRaceProfile({
               data-icon="encounters"
               aria-hidden="true"
             />
-            <span className="stat-label">{t("profile.encounters")}</span>
-            <span className="stat-value">{raceStats.encounters}</span>
+            <span className="stat-label">{t(firstMeeting ? "profile.firstMeeting" : "profile.encounters")}</span>
+            <span className="stat-value">{firstMeeting ? "—" : raceStats.encounters}</span>
           </article>
           <article className="stat-card wins">
             <span className="stat-icon" data-icon="wins" aria-hidden="true" />

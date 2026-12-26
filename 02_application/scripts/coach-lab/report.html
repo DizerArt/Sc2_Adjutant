@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>SC2 Adjutant · Библиотека билдов</title>
+  <style>__STYLE__</style>
+</head>
+<body>
+  <header>
+    <div class="brand"><svg viewBox="0 0 42 42" width="38" height="38" aria-hidden="true"><path d="M21 2 40 21 21 40 2 21Z" stroke="currentColor" fill="none" stroke-width="1.5"/><path d="m11 26 10-17 10 17-10-6Z" fill="currentColor"/><path d="m17 27 4-3 4 3-4 5Z" fill="#85d7ff"/></svg><div>SC2 ADJUTANT<small>LEGACY OF THE VOID</small></div></div>
+    <h1>Библиотека билдов</h1>
+    <div id="counts"></div>
+  </header>
+  <main>
+    <aside aria-label="Поиск и выбор игры">
+      <nav id="sources"><button id="mode-replay" aria-pressed="true">Реплеи</button><button id="mode-guide" aria-pressed="false">Гайды</button></nav>
+      <label class="sr" for="find">Поиск</label><input id="find" type="search" placeholder="Игрок, карта, турнир" autocomplete="off">
+      <div class="split">
+        <select id="mu" aria-label="Матчап"></select>
+        <select id="patch" aria-label="Версия игры"></select>
+      </div>
+      <div id="favorites" aria-label="Быстрый выбор игрока"></div>
+      <label id="evidence"><input type="checkbox" id="proof"> Ник есть и в имени файла</label>
+      <div class="counter"><span id="results" role="status"></span><button id="reset">Сбросить</button></div>
+      <div id="entries"></div>
+      <div id="pages"><button id="before" aria-label="На страницу назад">‹</button><span id="number"></span><button id="after" aria-label="На страницу вперёд">›</button></div>
+    </aside>
+    <article id="detail" aria-label="Сведения о выбранном билде"></article>
+  </main>
+  <footer>
+    <span>Локальная выборка · 12 стартовых рабочих · 1×1</span>
+    __REPORTS__
+    <span id="date"></span>
+  </footer>
+  <script type="application/json" id="catalog">__CATALOG__</script>
+  <script>__LOGIC__</script>
+</body>
+</html>

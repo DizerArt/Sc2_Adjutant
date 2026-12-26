@@ -1044,12 +1044,13 @@ impl Runtime {
             if age.is_none_or(|seconds| seconds <= 120) {
                 // Exact domain result is used; no invented MMR or race fallback.
                 let opponent = &result["enrichedOpponent"];
+                let prior = &result["previousMeetings"];
                 let nickname = opponent["revealedNickname"]
                     .as_str()
                     .or_else(|| opponent["nickname"].as_str());
                 self.schedule_voice(generation,session["id"].as_str().unwrap_or("").to_owned(),json!({"kind":"opponent","data":{
                     "nickname":nickname,"race":result["match"]["opponentRace"],"mmr":opponent["mmrAtLastMatch"],
-                    "encounters":opponent["encounters"],"wins":opponent["wins"],"losses":opponent["losses"],
+                    "encounters":prior["encounters"],"wins":prior["wins"],"losses":prior["losses"],
                     "strategyTags":crate::domain::strategy_tags_for_race(opponent,crate::domain::race(&result["match"]["opponentRace"])),
                     "notes":opponent["notes"]
                 }}));
@@ -1605,8 +1606,9 @@ fn find_user_index(players: &[Value], user: &str) -> Option<usize> {
 pub fn session_from_payload(payload: &Value, detected: DateTime<Utc>) -> Result<Value, String> {
     static BATTLE_TAG: std::sync::LazyLock<Regex> =
         std::sync::LazyLock::new(|| Regex::new(r"^[^#\s]+#\d+$").unwrap());
-    static TOON: std::sync::LazyLock<Regex> =
-        std::sync::LazyLock::new(|| Regex::new(r"^\d+-S2-\d+-\d+$").unwrap());
+    static TOON: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"(?i)^[1-9][0-9]*-S2-[1-9][0-9]*-[1-9][0-9]*$").unwrap()
+    });
     if !payload.is_object() {
         return Err("Unsupported SC2 Client API payload.".into());
     }
@@ -1667,14 +1669,16 @@ pub fn session_from_payload(payload: &Value, detected: DateTime<Utc>) -> Result<
             }) {
                 value["battleTag"] = json!(tag);
             }
-            if let Some(profile) = find_profile_link(player, 3) {
-                value["profileLink"] = json!(profile);
-            } else if let Some(toon) = find_string(player, 3, &|_, s| TOON.is_match(s)) {
+            // The realm is part of the Blizzard profile. A two-part
+            // battlenet:: deep link uses a separate opaque account id.
+            if let Some(toon) = find_string(player, 3, &|_, s| TOON.is_match(s)) {
                 let parts: Vec<_> = toon.split('-').collect();
                 value["profileLink"] = json!(format!(
-                    "battlenet:://starcraft/profile/{}/{}",
-                    parts[0], parts[3]
+                    "https://starcraft2.blizzard.com/profile/{}/{}/{}",
+                    parts[0], parts[2], parts[3]
                 ));
+            } else if let Some(profile) = find_profile_link(player, 3) {
+                value["profileLink"] = json!(profile);
             }
             players.push(value);
         }
@@ -2084,6 +2088,20 @@ mod tests {
             session_from_payload(&json!({}), Utc::now()).unwrap()["isActive"],
             false
         );
+    }
+
+    #[test]
+    fn full_client_toon_keeps_realm_and_overrides_opaque_link() {
+        let mut raw = payload();
+        raw["players"][1]["profile"] = json!("battlenet:://starcraft/profile/2/12345");
+        raw["players"][1]["ladder"] = json!({"toon":"2-S2-2-16215737210316521472"});
+        raw["players"][0]["toon"] = json!("0-S2-0-0");
+        let session = session_from_payload(&raw, Utc::now()).unwrap();
+        assert_eq!(
+            session["players"][1]["profileLink"],
+            "https://starcraft2.blizzard.com/profile/2/2/16215737210316521472"
+        );
+        assert!(session["players"][0]["profileLink"].is_null());
     }
 
     #[test]

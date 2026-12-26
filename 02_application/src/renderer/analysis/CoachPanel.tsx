@@ -162,7 +162,10 @@ export function CoachPanel({ api, replay, language, playerName, active, onSettin
       </svg>
       {uiText(locale, "rateCoach")}
     </button>}
-    {selected && review && <CoachResponse key={selected.id} run={selected} players={players} skill={keys?.skill} answer={answer}
+    {selected && review && <CoachResponse key={selected.id} run={selected} players={players} result={players.find(p => p.pid === pid)?.result}
+      terranPatch={replay.data.blizzard_map && !replay.data.unscaled && players.length === 2 && twoTeams
+        && players.find(p => p.pid === pid)?.race === "Terran" ? replay.data.patch : undefined}
+      skill={keys?.skill} answer={answer}
       oldBattleNumbers={hasIllusions && (selected.trackerRevision ?? 1) < 2}
       battles={battles} hz={replay.hz} seconds={replay.data.game_seconds} onTime={seekReview} onBattle={onBattle} />}
     <CoachNotice language={language} />

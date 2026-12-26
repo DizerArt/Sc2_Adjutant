@@ -780,12 +780,22 @@
 .coach-outlook > h4 { display: flex; gap: 5px 8px; align-items: baseline; flex-wrap: wrap; }
 .coach-options { display: grid; gap: 11px; margin-block: 12px; }
 .coach-options > div { background: #0c1a29; border-left: 2px solid #599ecd; padding: 9px 10px; }
-.coach-options > div:last-child { background: #201d1b; border-color: var(--gold); }
-.coach-options > div:last-child h4 { color: var(--gold); }
+.coach-options > .coach-risk { background: #201d1b; border-color: var(--gold); }
+.coach-options > .coach-risk h4 { color: var(--gold); }
 .coach-legacy { display: block; color: var(--gold); margin-block: 9px; }
 .evidence-table tr[data-deficit="true"] { background: #50222b63; }
 .evidence-values { border-block: 1px solid var(--edge); }
 .evidence-values small { display: block; margin-block: 8px; }
+.macro-evidence section { margin-block: 7px; }
+.macro-evidence dl {
+  margin: 3px 0 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  gap: 5px 8px;
+  align-items: baseline;
+}
+.macro-evidence dt { color: var(--muted); overflow-wrap: anywhere; }
+.macro-evidence dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
 @container preview (max-width: 325px) {
   .evidence-values .evidence-table td { white-space: normal; }
 }

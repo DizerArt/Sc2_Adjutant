@@ -82,9 +82,9 @@ describe("AI coach comparison", () => {
 });
 
 describe("Coach response on the replay timeline", () => {
-  function render(selected: CoachRun, ru: boolean, oldBattleNumbers = false, players: ReplayData["players"] = []) {
+  function render(selected: CoachRun, ru: boolean, oldBattleNumbers = false, players: ReplayData["players"] = [], result: "win" | "loss" | null = "loss") {
     return renderToStaticMarkup(createElement(CoachResponse, {
-      run: selected, skill: "v2.4", players, oldBattleNumbers, answer: ru ? "ru" : "en", hz: 20, seconds: 630,
+      run: selected, skill: "v2.4", players, result, oldBattleNumbers, answer: ru ? "ru" : "en", hz: 20, seconds: 630,
       battles: [{ id: 1, start: 2000, end: 2500, x: 10, y: 20, losses: [0] }],
       onTime: () => undefined, onBattle: () => undefined,
     }));
@@ -178,6 +178,29 @@ describe("Coach response on the replay timeline", () => {
     expect(ru).toContain("Грейд");
   });
 
+  it("adds the local Cyclone prerequisite for patch-matched Terran recommendations only", () => {
+    const current = run("cached");
+    current.review = { summary: "Enemy Cyclone", drill: "Scout", advice: [], optimization: {
+      steps: [], plan: "Pressure", checkpoint: "Scout", variants: [{ title: "Attack", when: "After scouting",
+        units: [], buildings: [], upgrades: [], actions: [] }],
+    }};
+    const renderPatch = (terranPatch?: string, answer: "ru" | "en" | "de" = "ru") =>
+      renderToStaticMarkup(createElement(CoachResponse, {
+        run: current, terranPatch, result: "win", answer, hz: 22.4, seconds: 630,
+        battles: [], onTime: () => undefined, onBattle: () => undefined,
+      }));
+    expect(renderPatch("5.0.17")).not.toContain("coach-requirement");
+    current.review.optimization!.variants![0].units.push({ seconds: 148, instruction: "Закажи циклона" });
+    expect(renderPatch("5.0.17")).toContain("готовая техлаба");
+    expect(renderPatch("5.0.13")).not.toContain("coach-requirement");
+    expect(renderPatch()).not.toContain("coach-requirement");
+    current.review.advice.push({ battle: 0, tip: "Train a Cyclone" });
+    expect(renderPatch("5.0.17", "en").match(/completed Tech Lab/g)).toHaveLength(1);
+    current.review.optimization = undefined;
+    current.review.advice = [{ battle: 0, tip: "Baue zwei Zyklone" }];
+    expect(renderPatch("5.0.17", "de")).toContain("fertiges Tech-Labor");
+  });
+
   it("compares the blind estimate with the local rating, including old and clipped ranges", () => {
     expect(estimateGap(4483, { low: 2600, high: 3200 })).toBe("−1583");
     expect(estimateGap(4250, { low: 4100, high: 5100 })).toBe("+350");
@@ -265,6 +288,55 @@ describe("Coach response on the replay timeline", () => {
     expect(ahead).toContain("Playing from ahead");
     expect(ahead).toContain("When to take a risk");
     expect(ahead).not.toContain("comeback");
+  });
+
+  it("prioritizes the habit, timed decisions and evidenced macro issues before reference material", () => {
+    const current = run("lesson");
+    current.skill = "v3.0";
+    current.review = {
+      summary: "Ты выбрал экспанд после барака.",
+      drill: "Проверь путь лингов перед выходом рипера.",
+      macro: {
+        production: { grade: "strong", note: "Прикрытие вернулось." },
+        workers: { grade: "sound", note: "Производство восстановилось." },
+        spending: { grade: "improve", note: "В 4:30 остались ресурсы." },
+        supply: { grade: "unknown", note: "Мало наблюдений." },
+        bases: { grade: "improve", note: "ЦЦ достроен позже." },
+      },
+      advice: [
+        { at: "1:40", battle: 1, signal: "fix", play: "Линги зашли на натурал.", why: "Потерян строитель.", tip: "Перекрой путь." },
+        { at: "3:32", battle: 0, signal: "keep", play: "Роучи отошли.", why: "Прикрыта минералка.", tip: "Сохрани позицию." },
+      ],
+      player_levels: { unavailable: "short" },
+      outlook: { state: "behind", at: "1:40", verdict: "Положение осложнилось.", hold: "Удерживай натурал.", risk: null },
+    };
+    const html = render(current, true);
+    expect(html.match(/Ты выбрал экспанд/g)).toHaveLength(1);
+    expect(html.match(/Проверь путь/g)).toHaveLength(1);
+    expect(html.indexOf("Проверь путь")).toBeLessThan(html.indexOf("Линги зашли"));
+    expect(html).toContain("Перейти к моменту 1:40");
+    expect(html).toContain("Перейти к моменту 3:32");
+    expect(html).toContain("Перейти к моменту 4:30");
+    expect(html).toContain('class="lesson-fight"');
+    expect(html).toContain("Что исправить");
+    expect(html).toContain("Удачное решение");
+    expect(html.indexOf("ЦЦ достроен")).toBeLessThan(html.indexOf("Прикрытие вернулось"));
+    expect(html.match(/<details data-grade="improve" open=""/g)).toHaveLength(2);
+    expect(html).toContain('<details class="lesson-reference">');
+    expect(html).toContain("Удерживай натурал.");
+    expect(html).not.toContain('class="coach-risk"');
+    const withoutBattle = render(current, true, true);
+    expect(withoutBattle).not.toContain('class="lesson-fight"');
+    expect(withoutBattle).toContain("Перейти к моменту 1:40");
+    for (const result of ["win", null] as const) {
+      for (const version of ["v3.0", "v2.5"]) {
+        const saved = { ...current, skill: version, review: { ...current.review, macro: version === "v3.0" ? current.review.macro : undefined } };
+        const safe = render(saved, true, false, [], result);
+        expect(safe).not.toContain("Удерживай натурал.");
+        expect(safe).not.toContain("Положение осложнилось.");
+        expect(safe.match(/Ты выбрал экспанд/g)).toHaveLength(1);
+      }
+    }
   });
 
   it("keeps time links when hallucination filtering may have renumbered old fights", () => {
@@ -447,6 +519,34 @@ describe("Local coaching evidence", () => {
     expect(html).toContain("Перейти к моменту 2:25");
     expect(html).toContain("Мало данных для оценки MMR");
     expect(html).not.toContain("private");
+  });
+
+  it("shows clickable macro evidence separately from selected-player coaching", () => {
+    const sight = { enemy_halls: [], small_group_windows: 0, tech_possible_first_sight: {} };
+    const data: CoachPreviewData = {
+      comparison: {
+        at: [], you: { workers_active: [], spending: { peak_used: 200, first_used_200: "7:35", approx_at_200_s: 21,
+          first_drop_after_max: { at: "8:09", used: 163, back_to_190: null },
+          check_bank_with_room: { from: "5:02", through: "5:33", min_minerals: 583 } } },
+        opponents: [{ workers_active: [], spending: { peak_used: 190.5, approx_at_200_s: 0 } }],
+      },
+      position_summary: { through: "10:00", scouting: { your_team: sight, opposing_team: sight }, fights: [],
+        production_windows: { you: { workers: { checked_through: "6:00", seconds_with_any_active: 304,
+          longest_internal_gap: ["3:05", "3:27"] }, cc_progress_stall: { from:"2:37", through:"2:50" } } } },
+      selected_engagements: [],
+    };
+    for (const [locale, heading] of [["ru","Производство и запасы"],["de","Produktion und Rücklagen"],["en","Production and reserves"]] as const) {
+      const html = renderToStaticMarkup(createElement(MatchEvidence, {
+        game: match, pid: 1, locale, onTime: () => undefined, data,
+      })).split("evidence-raw")[0];
+      expect(html).toContain(heading);
+      expect(html).toContain("≥ 583");
+      expect(html).toContain("≈ 21");
+      expect(html).toContain("190.5");
+      expect(html).toContain("3:27");
+      expect(html).toContain("2:37");
+      expect(html).not.toContain("Back to 190");
+    }
   });
 
   it("shows paired force and supply gaps and keeps illusory scouts distinct", () => {

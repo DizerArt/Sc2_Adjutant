@@ -1,3 +1,4 @@
+import { activeHistoryRow } from "../../../src/renderer/components/live-history.js";
 import { describe, expect, it } from "vitest";
 import type { MatchHistoryItem } from "../../../src/application/use-cases/list-match-history.js";
 import { createMatch } from "../../../src/domain/entities/match.js";
@@ -40,6 +41,22 @@ describe("OverlayShell data selection", () => {
         "Retories"
       )
     ).toBe(liveOpponent);
+  });
+
+  it("shows only earlier meetings and selects the saved row among identical names", () => {
+    const current = opponent({ id: "fresh", nickname: "IIIIIIII", race: "Zerg" });
+    const old = opponent({ id: "old", nickname: "IIIIIIII", race: "Zerg" });
+    const items = [matchItem("other", old, "Zerg", "win"), matchItem("now", current, "Zerg")];
+    const live = activeMonitoring({ lastSavedMatchId: "now", opponentName: "IIIIIIII", opponentRace: "Zerg" });
+    expect(findCurrentMatchOpponent([old, current], items, live, "Retories")).toBe(current);
+    const active = activeHistoryRow(items, live);
+    expect(active?.match.id).toBe("now");
+    expect(opponentRaceStats(current, items, "Zerg", active?.match.id).encounters).toBe(0);
+    const rematch = [...items, matchItem("prior", current, "Zerg", "loss")];
+    expect(opponentRaceStats(current, rematch, "Zerg", active?.match.id)).toEqual({ encounters: 1, wins: 0, losses: 1 });
+    expect(activeHistoryRow([matchItem("now", current, "Zerg", "win")], live)).toBeUndefined();
+    expect(activeHistoryRow(items, { running: true, lastSavedMatchId: "now" })).toBeUndefined();
+    expect(findCurrentMatchOpponent([old, current], items, { ...live, lastSavedMatchId: undefined }, "Retories")).toBeUndefined();
   });
 
   it("uses the active session race for overlay MMR and race stats", () => {

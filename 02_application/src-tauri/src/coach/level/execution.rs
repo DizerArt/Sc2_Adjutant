@@ -73,12 +73,17 @@ pub(super) fn windows(facts: &Value, samples: &Samples, pid: u64, hz: f64) -> Ve
             last = at;
             count += 1;
             workers = metric(&row["workers"]);
-            if let Some((bank, rate)) = metric(&row["minerals"]).zip(metric(&row["mineral_rate"]))
+            // Maxed armies can bank for the next engagement. Rate the
+            // player's spending only while there is real room to produce.
+            let supply = metric(&row["used"]).zip(metric(&row["cap"]));
+            if supply.is_some_and(|(used, cap)| used < 190 * 4096 && used < cap)
+                && let Some((bank, rate)) =
+                    metric(&row["minerals"]).zip(metric(&row["mineral_rate"]))
                 && rate > 0
             {
                 reserves.push((bank * 60 + rate / 2) / rate);
             }
-            if let Some((used, cap)) = metric(&row["used"]).zip(metric(&row["cap"]))
+            if let Some((used, cap)) = supply
                 && (1..200 * 4096).contains(&cap)
             {
                 hits += usize::from(used >= cap);
@@ -150,6 +155,27 @@ mod tests {
         assert!(!sufficient(&broken, 1.));
         let full = (0..10).map(|t| (t * 7, &good)).collect();
         assert!(sufficient(&full, 1.));
+    }
+
+    #[test]
+    fn reserves_for_remax_do_not_lower_the_spending_grade() {
+        let data = (0..=24)
+            .map(|t| {
+                json!({
+                    "workers":70,"minerals":2000,"mineral_rate":1200,
+                    "cap":200*4096,"used":if t%2==0 {200*4096} else {194*4096}
+                })
+            })
+            .collect::<Vec<_>>();
+        let samples: Samples = data
+            .iter()
+            .enumerate()
+            .map(|(i, row)| (i as u64 * 10, row))
+            .collect();
+        let phases = windows(&json!({"game_seconds":240}), &samples, 1, 1.);
+        assert_eq!(phases.len(), 1);
+        assert!(phases[0]["median_mineral_bank_s"].is_null());
+        assert_eq!(phases[0]["at_cap"], json!([0, 0]));
     }
 
     #[test]

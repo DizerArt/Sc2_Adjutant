@@ -24,6 +24,8 @@ import { normalizeBattleTagKey } from "../../domain/value-objects/battle-tag.js"
 import { createStableEntityId } from "../../domain/value-objects/entity-id.js";
 import type { Race } from "../../domain/value-objects/race.js";
 import type { OpponentEnrichmentService } from "../services/opponent-enrichment-service.js";
+import { bindReplayProfile, combineReplayCopies, linkedReplay, replayDistance } from "../services/replay-identity.js";
+import { replayProfileUrl, validToon } from "../../domain/value-objects/sc2-profile.js";
 import { MergeDuplicateOpponents } from "./merge-duplicate-opponents.js";
 import { RebuildOpponentStats } from "./rebuild-opponent-stats.js";
 
@@ -154,7 +156,7 @@ export class SyncReplayArchive {
 
     const duplicate = await this.findDuplicateMatch(metadata, players);
     if (duplicate?.alreadyLinked) {
-      await this.reconcileAlreadyLinkedReplayMatch(duplicate.match, players, region, userName);
+      await this.reconcileAlreadyLinkedReplayMatch(duplicate.match, metadata, players, region, userName);
       result.skippedExistingCount += 1;
       return;
     }
@@ -177,37 +179,15 @@ export class SyncReplayArchive {
       this.dependencies.matchRepository.findAll(),
       this.dependencies.opponentRepository.findAll()
     ]);
-    const replayPath = normalizePath(metadata.replayPath);
-
-    if (replayPath) {
-      const byReplayPath = matches.find((match) => normalizePath(match.replayPath) === replayPath);
-      if (byReplayPath) {
-        return {
-          match: byReplayPath,
-          alreadyLinked: true
-        };
-      }
-    }
-
-    const replayPlayedAt = metadata.playedAt ? Date.parse(metadata.playedAt) : Number.NaN;
-    if (!Number.isFinite(replayPlayedAt)) {
-      return null;
-    }
+    const existing = linkedReplay(matches, metadata);
+    if (existing) return { match: existing, alreadyLinked: true };
 
     const opponentsById = new Map(opponents.map((opponent) => [opponent.id, opponent]));
-    const candidate = matches
-      .filter((match) => !match.replayPath)
-      .filter((match) =>
-        isLikelySameReplaylessMatch(match, metadata, players, opponentsById.get(match.opponentId), replayPlayedAt)
-      )
-      .sort((first, second) => replaylessDistance(first, replayPlayedAt) - replaylessDistance(second, replayPlayedAt))[0];
-
-    return candidate
-      ? {
-        match: candidate,
-        alreadyLinked: false
-      }
-      : null;
+    const pending = matches
+      .filter(match => !match.replayPath && isLikelySameReplaylessMatch(match, metadata, players, opponentsById.get(match.opponentId)))
+      .sort((a, b) => replayDistance(a, metadata) - replayDistance(b, metadata));
+    if (pending.length > 1 && replayDistance(pending[0], metadata) === replayDistance(pending[1], metadata)) return null;
+    return pending.length ? { match: pending[0], alreadyLinked: false } : null;
   }
 
   private async linkExistingMatch(
@@ -223,7 +203,8 @@ export class SyncReplayArchive {
     };
     const now = this.clock();
     const raceRepairedMatch = repairMatchRacesFromReplay(match, players, now);
-    const updatedMatch = attachReplayMetadata(raceRepairedMatch, effectiveMetadata, now);
+    const updatedMatch = await bindReplayProfile(this.dependencies.opponentRepository,
+      attachReplayMetadata(raceRepairedMatch, effectiveMetadata, now), players.opponent, now, { canonical: true, candidates: this.dependencies.enrichmentCandidateRepository });
     await this.dependencies.matchRepository.save(updatedMatch);
 
     const opponent = await this.dependencies.opponentRepository.findById(updatedMatch.opponentId);
@@ -250,7 +231,10 @@ export class SyncReplayArchive {
     const playedAt = metadata.playedAt ?? file.modifiedAt ?? now;
     const opponent = await this.findOrCreateOpponent(players.opponent, playedAt, now);
     const match = createMatch({
-      id: createStableEntityId("match", metadata.replayPath),
+      id: createStableEntityId("match", metadata.replayGameId ?? metadata.replaySha256 ?? metadata.replayPath),
+      replayGameId: metadata.replayGameId,
+      replaySha256: metadata.replaySha256,
+      opponentToon: validToon(players.opponent.toon),
       opponentId: opponent.id,
       playedAt,
       map: metadata.map,
@@ -341,17 +325,24 @@ export class SyncReplayArchive {
     );
 
     await this.dependencies.opponentRepository.save(enrichment.opponent);
-    await this.dependencies.enrichmentCandidateRepository?.replaceForOpponent(opponent.id, snapshots);
+    if (snapshots.length) {
+      await this.dependencies.enrichmentCandidateRepository?.replaceForOpponent(opponent.id, snapshots);
+    }
   }
 
   private async reconcileAlreadyLinkedReplayMatch(
     match: Match,
+    metadata: ReplayMetadata,
     players: ReplayMatchPlayers,
     region: OpponentSearchQuery["region"] | undefined,
     userName: string
   ): Promise<void> {
     const now = this.clock();
-    const raceRepairedMatch = repairMatchRacesFromReplay(match, players, now);
+    const repaired = repairMatchRacesFromReplay(match, players, now);
+    const raceRepairedMatch = attachReplayMetadata(repaired, {
+      ...metadata,
+      result: resultFromUserPlayer(players.user)
+    }, now);
     const profileLink = replayProfileQuery(players.opponent);
     if (!profileLink) {
       const existingOpponent = await this.dependencies.opponentRepository.findById(match.opponentId);
@@ -368,6 +359,7 @@ export class SyncReplayArchive {
 
       if (raceRepairedMatch !== match) {
         await this.dependencies.matchRepository.save(raceRepairedMatch);
+        await combineReplayCopies(this.dependencies.matchRepository, raceRepairedMatch);
         if (existingOpponent) {
           await this.dependencies.opponentRepository.save(
             mergeReplayOpponentSample(existingOpponent, players.opponent, now)
@@ -377,28 +369,11 @@ export class SyncReplayArchive {
       return;
     }
 
-    const expectedOpponentId = createStableEntityId("opponent", profileLink);
-    let opponent = await this.dependencies.opponentRepository.findById(expectedOpponentId);
-    if (!opponent) {
-      opponent = createOpponent({
-        id: expectedOpponentId,
-        nickname: players.opponent.name,
-        race: players.opponent.race,
-        now
-      });
-      await this.dependencies.opponentRepository.save(opponent);
-    }
-
-    if (raceRepairedMatch.opponentId !== expectedOpponentId) {
-      await this.dependencies.matchRepository.save({
-        ...raceRepairedMatch,
-        opponentId: expectedOpponentId,
-        updatedAt: now
-      });
-    } else if (raceRepairedMatch !== match) {
-      await this.dependencies.matchRepository.save(raceRepairedMatch);
-    }
-
+    const bound = await bindReplayProfile(this.dependencies.opponentRepository, raceRepairedMatch, players.opponent, now, { canonical: true, candidates: this.dependencies.enrichmentCandidateRepository });
+    await this.dependencies.matchRepository.save(bound);
+    await combineReplayCopies(this.dependencies.matchRepository, bound);
+    const opponent = await this.dependencies.opponentRepository.findById(bound.opponentId);
+    if (!opponent) return;
     await this.enrichOpponent(opponent, players.opponent, region, [userName, players.user.name], players.opponent.race);
   }
 
@@ -437,8 +412,9 @@ function replayMatchPlayers(metadata: ReplayMetadata, userName: string): ReplayM
     return null;
   }
 
-  const user = metadata.players.find((player) => playerMatchesUser(player, userName));
-  if (!user) {
+  const local = metadata.players.filter(player => playerMatchesUser(player, userName));
+  const user = local[0];
+  if (local.length !== 1) {
     return null;
   }
 
@@ -464,8 +440,7 @@ function isLikelySameReplaylessMatch(
   match: Match,
   metadata: ReplayMetadata,
   players: ReplayMatchPlayers,
-  opponent: Opponent | undefined,
-  replayPlayedAt: number
+  opponent: Opponent | undefined
 ): boolean {
   if (!racesAreCompatible(match.playerRace, players.user.race) ||
     !racesAreCompatible(match.opponentRace, players.opponent.race)) {
@@ -476,16 +451,13 @@ function isLikelySameReplaylessMatch(
     return false;
   }
 
-  if (opponent && !opponentMatchesReplayPlayer(opponent, players.opponent.name)) {
+  if (match.detectedOpponentName
+    ? normalizePlayerIdentityName(match.detectedOpponentName) !== normalizePlayerIdentityName(players.opponent.name)
+    : opponent && !opponentMatchesReplayPlayer(opponent, players.opponent.name)) {
     return false;
   }
 
-  const matchTime = Date.parse(match.playedAt);
-  if (!Number.isFinite(matchTime)) {
-    return false;
-  }
-
-  return Math.abs(replayPlayedAt - matchTime) <= 60 * 60 * 1000;
+  return Number.isFinite(replayDistance(match, metadata));
 }
 
 function opponentMatchesReplayPlayer(opponent: Opponent, replayName: string): boolean {
@@ -507,13 +479,8 @@ function opponentMatchesPlayerIdentity(opponent: Opponent, normalizedIdentity: s
   );
 }
 
-function replaylessDistance(match: Match, replayPlayedAt: number): number {
-  const matchTime = Date.parse(match.playedAt);
-  return Number.isFinite(matchTime) ? Math.abs(matchTime - replayPlayedAt) : Number.POSITIVE_INFINITY;
-}
-
 function racesAreCompatible(first: Race, second: Race): boolean {
-  return first === second || first === "Unknown" || second === "Unknown";
+  return first === second || first === "Unknown" || second === "Unknown" || first === "Random" || second === "Random";
 }
 
 function repairMatchRacesFromReplay(match: Match, players: ReplayMatchPlayers, now: string): Match {
@@ -605,19 +572,7 @@ function shouldDetachNicknameOnlyReplay(
 }
 
 function replayProfileQuery(replayOpponent: ReplayMetadataPlayer): string | undefined {
-  if (!replayOpponent.toon) {
-    return undefined;
-  }
-
-  const match = replayOpponent.toon.trim().match(/^(\d+)-S2-(\d+)-(\d+)$/);
-  if (!match) {
-    return undefined;
-  }
-
-  const [, region, realm, profileId] = match;
-  return region && realm && profileId
-    ? `https://starcraft2.blizzard.com/profile/${region}/${realm}/${profileId}`
-    : undefined;
+  return replayProfileUrl(replayOpponent.toon);
 }
 
 function normalizePlayerIdentityName(value: string | undefined): string {
@@ -630,11 +585,6 @@ function normalizePlayerIdentityName(value: string | undefined): string {
 
 function normalizeLookup(value: string): string {
   return value.trim().toLowerCase();
-}
-
-function normalizePath(value: string | undefined): string | undefined {
-  const normalized = value?.trim().toLowerCase();
-  return normalized ? normalized : undefined;
 }
 
 function normalizeLimit(value: number | undefined): number {

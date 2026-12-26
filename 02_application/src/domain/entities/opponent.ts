@@ -13,6 +13,7 @@ export const OPPONENT_MARKERS = ["skull", "heart", "blocked"] as const;
 export type OpponentMarker = (typeof OPPONENT_MARKERS)[number];
 
 export type Opponent = {
+  readonly profileToon?: string;
   readonly id: EntityId;
   readonly nickname: string;
   readonly revealedNickname?: string;

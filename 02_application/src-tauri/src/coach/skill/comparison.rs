@@ -8,9 +8,25 @@ use serde_json::{Value, json};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+mod spending;
+mod swings;
+
 struct Checkpoint {
     tick: u64,
     mix: bool,
+}
+
+fn mark_sample(marks: &mut Vec<Checkpoint>, tick: u64, hz: f64, mix: bool) {
+    let second = (tick as f64 / hz).round() as u64;
+    if let Some(mark) = marks
+        .iter_mut()
+        .find(|m| (m.tick as f64 / hz).round() as u64 == second)
+    {
+        mark.tick = tick;
+        mark.mix |= mix;
+    } else {
+        marks.push(Checkpoint { tick, mix });
+    }
 }
 
 // Prefer a recent tick with samples for as many players as possible. Never
@@ -442,6 +458,13 @@ fn profile(facts: &Value, player: &Value, marks: &[Checkpoint], hz: f64, duel: b
         "supply_used_cap":observations.iter().map(|e|supply(e).map(units)).collect::<Vec<_>>(),
         "supply_pressure":pressure(&samples,hz),
     });
+    if let Some(data) = spending::measure(
+        &samples,
+        hz,
+        facts["elapsed_gameloops"].as_u64().unwrap_or_default(),
+    ) {
+        result["spending"] = data;
+    }
     if observations
         .iter()
         .any(|e| e["forces_minerals"].is_u64() && e["forces_gas"].is_u64())
@@ -512,14 +535,35 @@ pub(super) fn build(facts: &Value, player: &Value, pid: u64, hz: f64) -> Value {
     let mut comparison = json!({"opponent_count":opponents.len()});
     if duel && let Some(rival) = opponents[0]["pid"].as_u64() {
         let pairs = paired_samples(facts, pid, rival);
+        // A very short game can end before the first minute checkpoint.
+        // Include the last fresh pair under its own timestamp, never backfill
+        // a missing side of the final sample with a different tick.
+        if let Some(last) = marks.last() {
+            let end = last.tick;
+            if let Some((&tick, _)) = pairs
+                .range(..=end)
+                .rev()
+                .find(|(_, pair)| pair.iter().all(Option::is_some))
+                && (end - tick) as f64 <= 12. * hz
+                && clock(tick as f64 / hz) != clock(end as f64 / hz)
+            {
+                mark_sample(&mut marks, tick, hz, false);
+            }
+        }
         if let Some(trade) = opening_exchange(facts, &pairs, hz) {
             comparison["opening_exchange"] = trade;
         }
         if let Some(edges) = worker_edges(&pairs, hz) {
             comparison["worker_edges"] = edges;
         }
-        if facts["blizzard_map"] == true
-            && facts["unscaled"] != true
+        let standard = facts["blizzard_map"] == true && facts["unscaled"] != true;
+        if standard {
+            let changes = swings::include(facts, &pairs, [pid, rival], hz, &mut marks);
+            if !changes.is_empty() {
+                comparison["force_swings"] = json!(changes);
+            }
+        }
+        if standard
             && let Some(period) = sustained_deficit(
                 &pairs,
                 hz,
@@ -534,15 +578,10 @@ pub(super) fn build(facts: &Value, player: &Value, pid: u64, hz: f64) -> Value {
             // Keep both players' actual mix, bank, income and completed bases at
             // the first warning and the widest supply gap, even between minute marks.
             for tick in [period.first, period.peak] {
-                if let Some(mark) = marks.iter_mut().find(|m| at(m.tick) == at(tick)) {
-                    mark.tick = tick;
-                    mark.mix = true;
-                } else {
-                    marks.push(Checkpoint { tick, mix: true });
-                }
+                mark_sample(&mut marks, tick, hz, true);
             }
-            marks.sort_by_key(|m| m.tick);
         }
+        marks.sort_by_key(|m| m.tick);
     }
     comparison["at"] = json!(
         marks
@@ -576,6 +615,20 @@ mod tests {
 
     fn compare(facts: &Value) -> Value {
         build(facts, &facts["players"][0], 9, 10.)
+    }
+
+    #[test]
+    fn short_rush_uses_last_fresh_pair_at_observed_time_without_inventing_final_workers() {
+        let mut f = duel();
+        f["elapsed_gameloops"] = json!(720);
+        f["economy"] = json!([{"pid":9,"tick":710,"workers":17},
+            {"pid":2,"tick":710,"workers":16},{"pid":2,"tick":720,"workers":15}]);
+        let c = compare(&f);
+        assert_eq!(c["at"], json!(["1:11", "1:12"]));
+        assert_eq!(c["you"]["workers_active"], json!([17, null]));
+        assert_eq!(c["opponents"][0]["workers_active"], json!([16, 15]));
+        f["elapsed_gameloops"] = json!(900);
+        assert_eq!(compare(&f)["at"], json!(["1:30"]));
     }
 
     #[test]

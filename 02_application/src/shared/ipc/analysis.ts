@@ -112,7 +112,21 @@ export type KeyStatus = {
 };
 // Read-only slices of the anonymised match input used by the local preview.
 // Other match fields remain available in the expandable JSON view.
+type ProductionSpan = {
+  checked_through: string; seconds_with_any_active: number;
+  longest_internal_gap?: [string, string];
+};
+type CoachOrders = {
+  workers?: ProductionSpan;
+  army?: ProductionSpan;
+  cc_progress_stall?: { from: string; through: string };
+};
 type CoachSide = {
+  spending?: {
+    peak_used: number; approx_at_200_s: number; first_used_200?: string;
+    first_drop_after_max?: { at: string; used: number; back_to_190: string | null };
+    check_bank_with_room?: { from: string; through: string; min_minerals: number };
+  };
   workers_active: (number | null)[];
   supply_used_cap?: ([number, number] | null)[];
   active_forces_mg?: [number | null, number | null][];
@@ -202,14 +216,23 @@ export type CoachPreviewData = {
   }[];
   position_summary?: {
     through: string;
+    production_windows?: { you?: CoachOrders; opponent?: CoachOrders };
     scouting: { your_team: CoachScouting; opposing_team: CoachScouting };
     fights: { battle: number; at: [string, string, string]; your_team: CoachFightSide; opposing_team: CoachFightSide }[];
   };
 };
 export type CoachFundamentals = Record<"workers" | "production" | "bases" | "supply" | "scouting" | "composition", string>;
+export type CoachMacro = Record<"workers" | "production" | "bases" | "supply" | "spending", {
+  grade: "improve" | "strong" | "sound" | "unknown"; note: string;
+}>;
+export type CoachMoment = {
+  at: string; battle: number; signal: "fix" | "keep" | "context";
+  play: string; why: string; tip: string;
+};
 export type CoachReview = {
   summary: string;
-  // Optional only for reviews saved by older versions of the coach.
+  // Stored reviews keep their original structure across coach versions.
+  macro?: CoachMacro;
   opening?: { impact: string; adjustment: string };
   optimization?: CoachOptimization;
   player_levels?: CoachLevels;
@@ -217,11 +240,11 @@ export type CoachReview = {
   your_edge?: string | null;
   outlook?: {
     state: "critical" | "behind" | "contested" | "ahead" | "unclear";
-    at: string; verdict?: string; hold: string; risk: string;
+    at: string; verdict?: string; hold: string | null; risk: string | null;
   };
   fundamentals?: CoachFundamentals;
   decision?: string;
-  advice: { battle: number; tip: string }[];
+  advice: (CoachMoment | { battle: number; tip: string })[];
   drill: string;
 };
 export type CoachUsage = {

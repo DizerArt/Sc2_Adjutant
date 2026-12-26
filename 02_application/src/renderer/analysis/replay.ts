@@ -240,7 +240,8 @@ export function teamBalance(frame: Frame, pids: number[]) {
     for (const sample of values) {
       const n = sample?.[field];
       if (n == null) return null;
-      result += n;
+      // Legacy cache entries may still have the raw total of all supply providers.
+      result += field === "cap" ? Math.min(n, 200 * 4096) : n;
     }
     return result;
   }

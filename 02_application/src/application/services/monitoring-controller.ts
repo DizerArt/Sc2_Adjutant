@@ -105,7 +105,7 @@ export class MonitoringController {
             lastError: undefined
           };
 
-          this.scheduleVoiceOpponentAnnouncement(session, sessionIdSnapshot, toVoiceOpponentData(result.enrichedOpponent, result.match.opponentRace));
+          this.scheduleVoiceOpponentAnnouncement(session, sessionIdSnapshot, toVoiceOpponentData({ ...result.enrichedOpponent, ...result.previousMeetings }, result.match.opponentRace));
         })
         .catch((error: unknown) => {
           this.status = {

@@ -1,3 +1,4 @@
+import { activeHistoryRow } from "./live-history.js";
 import { styleLabel } from "./style-tags.js";
 import { useEffect, useMemo, useState } from "react";
 import type { MatchHistoryItem } from "../../application/use-cases/list-match-history.js";
@@ -117,9 +118,10 @@ export function OverlayShell() {
         : "Unknown",
     [opponent, matches, monitoring, settings?.playerName]
   );
+  const active = activeHistoryRow(matches, monitoring);
   const raceStats = useMemo(
-    () => (opponent ? opponentRaceStats(opponent, matches, displayRace) : null),
-    [opponent, matches, displayRace]
+    () => (opponent ? opponentRaceStats(opponent, matches, displayRace, active?.match.id) : null),
+    [opponent, matches, displayRace, active]
   );
   const locale = normalizeUiLanguage(settings?.language);
   const t = createTranslator(locale);
@@ -182,7 +184,7 @@ export function OverlayShell() {
         <div className="overlay-stats">
           <div className="overlay-stat">
             <span className="overlay-stat-label">{t("overlay.games")}</span>
-            <span className="overlay-stat-value">{stats.encounters}</span>
+            <span className="overlay-stat-value">{active && !stats.encounters ? "—" : stats.encounters}</span>
           </div>
           <div className="overlay-stat overlay-stat-mmr">
             <span className="overlay-stat-label">MMR</span>
@@ -232,11 +234,12 @@ export type RaceStats = {
 export function opponentRaceStats(
   opponent: Opponent,
   matches: readonly MatchHistoryItem[],
-  race: Race
+  race: Race,
+  excludeMatchId?: string
 ): RaceStats {
   const opponentMatches = matches.filter(
     (item) =>
-      item.match.opponentId === opponent.id &&
+      item.match.id !== excludeMatchId && item.match.opponentId === opponent.id &&
       (race === "Unknown" || item.match.opponentRace === race)
   );
 
@@ -334,29 +337,20 @@ export function findCurrentMatchOpponent(
     return undefined;
   }
 
+  const active = activeHistoryRow(matches, monitoring);
+  if (active) return resolveOpponentForMatch(opponents, matches, active.match.id, userName);
   const normalizedUser = normalizeIdentity(userName);
   const opponentPlayer = findCurrentMatchOpponentPlayer(session.players, userName);
   const opponentName = normalizeIdentity(opponentPlayer?.name);
   if (opponentName) {
-    const sessionOpponent = opponents.find(
+    const candidates = opponents.filter(
       (opponent) =>
         !isLocalRecord(opponent, normalizedUser) &&
         [opponent.nickname, opponent.battleTag ?? "", ...opponent.aliases].some(
           (name) => normalizeIdentity(name) === opponentName
         )
     );
-    if (sessionOpponent) {
-      return sessionOpponent;
-    }
-  }
-
-  if (lastSavedMatchId) {
-    return resolveOpponentForMatch(
-      opponents,
-      matches,
-      lastSavedMatchId,
-      userName
-    );
+    if (candidates.length === 1) return candidates[0];
   }
 
   return undefined;

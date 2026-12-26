@@ -8,6 +8,7 @@ use serde_json::Value;
 use std::{collections::BTreeMap, path::PathBuf};
 
 mod calibration;
+mod incidents;
 mod professional;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
@@ -22,6 +23,7 @@ async fn offline_replay_archive() {
     let mut pending = tokio::task::JoinSet::new();
     let count = files.len();
     let mut todo = files.into_iter();
+    let mut tournament_summaries = 0;
     let (mut requests, mut skipped, mut max_input, mut matched, mut openings) = (0, 0, 0, 0, 0);
     let mut versions = BTreeMap::new();
     let mut unavailable = BTreeMap::new();
@@ -236,10 +238,26 @@ async fn offline_replay_archive() {
                 }
                 forward += ready.iter().filter(|e| e["zone"] == "forward").count();
             }
-            let at = &review.request["text"]["format"]["schema"]["properties"]["outlook"]["properties"]
-                ["at"]["enum"];
+            let properties = &review.request["text"]["format"]["schema"]["properties"];
+            assert_eq!(review.lost, data["your_result"] == "loss");
+            assert_eq!(properties.get("outlook").is_some(), review.lost);
+            let at = &properties["advice"]["items"]["properties"]["at"]["enum"];
             assert!(!review.times.is_empty());
             assert_eq!(at, &serde_json::json!(review.times));
+            if let Some(groups) = data["tournament_ranges"].as_object() {
+                tournament_summaries += 1;
+                assert_ne!(data["patch"], "5.0.16");
+                assert_eq!(data["your_workers"]["start"], 12);
+                assert_eq!(data["opponent_workers"]["start"], 12);
+                for group in groups.values() {
+                    assert!((1..=3).contains(&rows(group).len()));
+                    for reference in rows(group) {
+                        assert!(rows(&data["comparison"]["at"]).contains(&reference[0]));
+                        assert!(reference[1].as_u64().unwrap() >= 20);
+                        assert!(reference[2].as_u64().unwrap() >= 5);
+                    }
+                }
+            }
             let deficit = &data["comparison"]["sustained_deficit"];
             if deficit.is_object() {
                 deficits += 1;
@@ -290,7 +308,7 @@ async fn offline_replay_archive() {
         "Performance reviews {eligible}, seats with sufficient evidence {rated}, APM {with_apm}, local MMR {recorded}, unavailable {unavailable:?}, trade windows {trades} in {covered} summaries"
     );
     eprintln!(
-        "Replays {count}, skipped {skipped}, patches {versions:?}, player summaries {requests}, matchup modules {matched}, patch references {openings}, max input bytes {max_input}, team loss samples {resource_samples}, incomplete {missing_samples}, hallucinations {copies} across {matches_with_copies} matches, sustained leads faced {deficits}, opening exchanges {exchanges}, before and after {paired}, unfinished sites {unfinished}, forward builds {forward}"
+        "Replays {count}, skipped {skipped}, patches {versions:?}, player summaries {requests}, matchup modules {matched}, patch references {openings}, tournament summaries {tournament_summaries}, max input bytes {max_input}, team loss samples {resource_samples}, incomplete {missing_samples}, hallucinations {copies} across {matches_with_copies} matches, sustained leads faced {deficits}, opening exchanges {exchanges}, before and after {paired}, unfinished sites {unfinished}, forward builds {forward}"
     );
 }
 

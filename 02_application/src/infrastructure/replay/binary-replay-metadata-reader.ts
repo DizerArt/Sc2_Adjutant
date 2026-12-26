@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
 import sc2Reader from "@replaysremastered/sc2readerjs";
 import type {
   LoadReplaySummaryOptions,
@@ -45,6 +47,10 @@ export class BinaryReplayMetadataReader implements ReplayMetadataReaderPort {
 
       return {
         replayPath: file.path,
+        replaySha256: await fingerprintReplay(file.path).catch(() => undefined),
+        // The reader hashes the header, details and init data independently
+        // of the MPQ container. Handles equivalent copies with different bytes.
+        replayGameId: /^[a-f0-9]{64}$/.test(summary.replayId) ? summary.replayId : undefined,
         playedAt: summary.playedAt ?? file.modifiedAt,
         map: summary.mapTitle ?? undefined,
         result,
@@ -59,6 +65,12 @@ export class BinaryReplayMetadataReader implements ReplayMetadataReaderPort {
       throw error;
     }
   }
+}
+
+async function fingerprintReplay(path: string) {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest("hex");
 }
 
 function replayPlayersFromSummary(

@@ -3,6 +3,8 @@
 use super::{evidence::kind, rows};
 use serde_json::Value;
 
+pub(super) mod incidents;
+
 pub(super) const SECONDS: f64 = 300.;
 
 // Reserve both the first loss and the largest early trade. Late fights
@@ -119,6 +121,20 @@ impl Bases {
         } else {
             Self::default()
         }
+    }
+
+    /// First new mineral line with a construction start, even if never finished.
+    pub(super) fn first_expansion(&self, pid: u64) -> Option<u64> {
+        let home = self.0.iter().find(|s| s.owner == pid && s.start <= 1)?;
+        self.0
+            .iter()
+            .find(|s| {
+                s.owner == pid
+                    && s.start > 1
+                    && (home.x - s.x).hypot(home.y - s.y) > 12.
+                    && home.removed.is_none_or(|t| t > s.start)
+            })
+            .map(|s| s.tag)
     }
 
     /// Completed additional halls at distinct mineral lines. A new hall

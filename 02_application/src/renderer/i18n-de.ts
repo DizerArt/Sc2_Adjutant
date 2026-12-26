@@ -224,6 +224,7 @@ export const german = {
   "profile.battleTag": "BattleTag",
   "profile.confidence": "Sicherheit",
   "profile.encounters": "Begegnungen",
+  "profile.firstMeeting": "Erste Begegnung",
   "profile.estimatedHint": "Schätzung anhand der Strategietags. Weitere Tags verbessern die Einschätzung.",
   "profile.high": "Hoch",
   "profile.lastMatch": "Letztes Spiel",

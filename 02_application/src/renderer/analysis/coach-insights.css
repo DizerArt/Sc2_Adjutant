@@ -19,6 +19,15 @@
   font-variant-numeric: tabular-nums;
 }
 .coach-panel :is(.coach-plan, .coach-levels):focus { outline: 1px solid #447c9b; outline-offset: 4px; }
+.coach-requirement {
+  padding: 8px 10px;
+  margin-block: 8px;
+  border-left: 2px solid var(--gold);
+  color: #e8dfc7;
+  background: #e4a94811;
+  line-height: 1.5;
+}
+.coach-requirement strong { color: var(--gold); }
 .coach-plan .build-intent { margin-top: 9px; }
 .build-intent strong { display: block; color: var(--gold); }
 .build-sequence { list-style: none; padding: 0; margin: 15px 0 0; }

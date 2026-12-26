@@ -1,3 +1,4 @@
+import { MacroEvidence } from "./MacroEvidence.js";
 import { uiText } from "../messages.js";
 import { memo, useEffect, useState, type CSSProperties } from "react";
 import type { AppLanguage } from "../../domain/entities/app-settings.js";
@@ -166,6 +167,7 @@ export function MatchEvidence({ game, pid, locale, onTime, data }: View & { data
         </table>
         <small>{uiText(locale, "usedSupplyIncludesWorkersIncomePerMinuteAnd")}</small>
       </details>}
+      <MacroEvidence data={data} locale={locale} seek={seek} time={time} />
       <div className="evidence-supply">
         <strong>{uiText(locale, "cappedSamples")}</strong>
         <span style={{color:teamColor(player.team)}}>{pressure(you.supply_pressure)}</span>

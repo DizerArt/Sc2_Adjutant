@@ -4,8 +4,9 @@ use serde_json::{Value, json};
 
 mod comparison;
 mod plan;
+mod tournament;
 
-pub(super) const VERSION: &str = "v2.5";
+pub(super) const VERSION: &str = "v3.0";
 pub(super) const LEVELS: &str = include_str!("../../skills/sc2-replay-coach/levels.md");
 const RULES: &str = include_str!("../../skills/sc2-replay-coach/SKILL.md");
 const MATCHUPS: &str = include_str!("../../skills/sc2-replay-coach/matchups.md");
@@ -84,7 +85,7 @@ pub(super) fn load(
     let mut instructions = RULES.to_owned();
     if let Some(window) = context["comparison"]["sustained_deficit"].as_object() {
         instructions.push_str(&format!(
-            "\nAfter tracing the opening, test how the game reached the deficit observed from {} through {}. Compare the previous checkpoint and the widest supply gap at {}. If the army, rebuild potential and economy all collapsed, say so directly in outlook.verdict. If there was a genuine offset, name it with evidence. Give both plans from the last actionable moment, even if the match ended before either could pay off.\n",
+            "\nAfter tracing the opening, test how the game reached the deficit observed from {} through {}. Compare the previous checkpoint and the widest supply gap at {}. If the army, rebuild potential and economy all collapsed, say so directly. Check whether the player later closed the gap and why. Name an offset only with evidence.\n",
             window["from"], window["through"], window["widest_supply_gap_at"]
         ));
     }
@@ -120,6 +121,21 @@ pub(super) fn load(
             context["your_workers"]["start"].as_u64(),
             context["opponent_workers"]["start"].as_u64(),
         );
+        if starting == (Some(12), Some(12))
+            && players.iter().all(|p| p["human"] == true)
+            && let Some(v) = patch
+            && let Some(measured) = tournament::select(v, &pair, &context["comparison"])
+        {
+            context["tournament_ranges"] = measured;
+            instructions.push_str(tournament::GUIDE);
+        }
+        let standard_cc =
+            matches!(patch, Some("5.0.15" | "5.0.17")) && starting == (Some(12), Some(12));
+        let incidents = opening::incidents::identify(facts, bases, hz, pid, enemy, standard_cc);
+        if !incidents.is_empty() {
+            context["opening_incidents"] = json!(incidents);
+            instructions.push_str(include_str!("../../skills/sc2-replay-coach/incidents.md"));
+        }
         match (patch, starting) {
             (Some("5.0.17"), (Some(12), Some(12))) => {
                 instructions.push_str(PATCH);

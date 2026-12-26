@@ -94,6 +94,52 @@ describe("portable postmatch tracker facts",()=>{
     }
     expect(()=>postmatchRoster(details,{m_syncLobbyState:{m_lobbyState:{m_slots:[{m_workingSetSlotId:2}]}}},setup,meta)).toThrow(/ambiguous/);
   });
+  it("uses both starting bases and twelve individual workers for older observer games",()=>{
+    const setup=[event("SPlayerSetupEvent",0,{m_slotId:0,m_playerId:1}),event("SPlayerSetupEvent",0,{m_slotId:1,m_playerId:2})];
+    const details={m_playerList:[
+      {m_name:"Alpha",m_workingSetSlotId:1,m_teamId:1,m_control:2,m_race:"Terran",m_result:1},
+      {m_name:"Bravo",m_workingSetSlotId:9,m_teamId:0,m_control:2,m_race:"Zerg",m_result:2}]};
+    const side=(pid:number,base:string,worker:string)=>[base,...Array(12).fill(worker)].map((unit,i)=>
+      event("SUnitBornEvent",0,{m_unitTagIndex:pid*100+i,m_unitTagRecycle:1,m_controlPlayerId:pid,m_upkeepPlayerId:pid,m_unitTypeName:unit}));
+    const zerg=side(2,"Hatchery","Drone"),terran=side(1,"CommandCenter","SCV");
+    const start=()=>[...zerg,...terran];
+    const results={Players:[{PlayerID:2,Result:"Loss"},{PlayerID:1,Result:"Win"}]};
+    expect(postmatchRoster(details,{},setup,undefined,start).map(p=>p.pid)).toEqual([1,2]);
+    expect(postmatchRoster(details,{},setup,results,start).map(p=>p.pid)).toEqual([1,2]);
+    const conflict={Players:[{PlayerID:2,Result:"Win"},{PlayerID:1,Result:"Loss"}]};
+    expect(()=>postmatchRoster(details,{},setup,conflict,start)).toThrow(/authoritative/);
+    const missing={m_playerList:details.m_playerList.map(p=>({...p,m_workingSetSlotId:null}))};
+    expect(postmatchRoster(missing,{},setup,results,start).map(p=>p.pid)).toEqual([1,2]);
+    for (const bad of [start().slice(1),[...zerg,...terran.slice(0,12),terran[2]]]) {
+      expect(()=>postmatchRoster(missing,{},setup,results,()=>bad)).toThrow(/Duplicate/);
+    }
+    const mirror={m_playerList:details.m_playerList.map(p=>({...p,m_race:"Terran"}))};
+    const tt=()=>[...terran,...side(2,"CommandCenter","SCV")];
+    expect(()=>postmatchRoster(mirror,{},setup,undefined,tt)).toThrow(/authoritative/);
+    expect(postmatchRoster(mirror,{},setup,results,tt).map(p=>p.pid)).toEqual([1,2]);
+  });
+  it.each([["테란","프로토스"],["人类","星灵"],["Терраны","Протоссы"],["Terranie","Protosi"]])(
+    "normalizes localized races before resolving tournament seats (%s, %s)", (one, two) => {
+      const setup = [event("SPlayerSetupEvent",0,{m_slotId:0,m_playerId:1}),event("SPlayerSetupEvent",0,{m_slotId:1,m_playerId:2})];
+      const details = {m_playerList:[
+        {m_name:"A",m_workingSetSlotId:3,m_teamId:1,m_control:2,m_race:Buffer.from(one),m_result:1},
+        {m_name:"B",m_workingSetSlotId:15,m_teamId:0,m_control:2,m_race:two,m_result:2},
+      ]};
+      const meta = {Players:[{PlayerID:2,AssignedRace:"Prot",Result:"Loss"},{PlayerID:1,AssignedRace:"Terr",Result:"Win"}]};
+      expect(postmatchRoster(details,{},setup,meta).map(p=>[p.pid,p.race])).toEqual([[1,"Terran"],[2,"Protoss"]]);
+    });
+  it("uses the complete Blizzard result join when an observer's working slot overlaps another PID", () => {
+    const setup = [event("SPlayerSetupEvent", 0, {m_slotId:0, m_playerId:1, m_userId:1}),
+      event("SPlayerSetupEvent", 0, {m_slotId:1, m_playerId:2, m_userId:3})];
+    const details = {m_playerList:[
+      {m_name:"Terran", m_workingSetSlotId:1, m_teamId:1, m_control:2, m_race:"Terran", m_result:2},
+      {m_name:"Zerg", m_workingSetSlotId:3, m_teamId:0, m_control:2, m_race:"Zerg", m_result:1}
+    ]};
+    const meta = {Players:[{PlayerID:2, APM:443, AssignedRace:"Zerg", Result:"Win"},
+      {PlayerID:1, APM:307, AssignedRace:"Terr", Result:"Loss"}]};
+    expect(withMatchMetrics(postmatchRoster(details, {}, setup, meta), meta)
+      .map(p => [p.pid, p.race, p.result, p.apm])).toEqual([[1,"Terran","loss",307],[2,"Zerg","win",443]]);
+  });
   it("uses upkeep owner, preserves construction/morph/owner chronology, and never later identity",()=>{
     const init={...born(1,3),eventType:"NNet.Replay.Tracker.SUnitInitEvent"};
     const result=facts([init,born(2,8),event("SUnitDoneEvent",100,{m_unitTagIndex:1,m_unitTagRecycle:1}),event("SUnitTypeChangeEvent",200,{m_unitTagIndex:1,m_unitTagRecycle:1,m_unitTypeName:"Marauder"}),died(1,8,300,2),born(1,8,"SCV",400,2)]);
@@ -143,7 +189,7 @@ describe("portable postmatch tracker facts",()=>{
       event("SUnitTypeChangeEvent", 6, {m_unitTagIndex:3, m_unitTagRecycle:1, m_unitTypeName:"Phoenix"}),
       died(3, 8, 8), died(4, 8, 9), phoenix(3, "StargateTrain", 10, 2), died(3, 8, 11, undefined, 2),
     ], { category: () => "army" });
-    expect(result.story.tracker_revision).toBe(6);
+    expect(result.story.tracker_revision).toBe(7);
     expect(result.story.events.filter((e: any) => e.hallucination).map((e: any) => [e.kind, e.category]))
       .toEqual([["spawn", "other"], ["type", "other"], ["death", "other"]]);
     expect(result.story.movement.samples[0]).toMatchObject({tag:fullTag(3), hallucination:true});

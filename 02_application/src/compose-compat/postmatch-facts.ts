@@ -1,4 +1,5 @@
 /** Portable tracker facts for the four post-match presentations. No inferred prices or routes. */
+import { normalizeRace } from "../domain/value-objects/race.js";
 import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
@@ -66,33 +67,81 @@ function assignedRace(value: unknown): PostmatchPlayer["race"] {
   return value === "Prot" ? "Protoss" : value === "Terr" ? "Terran" : value === "Zerg" ? "Zerg" : undefined;
 }
 
-// Tournament replays with observers may have two remapped working-set
-// slots and no readable init lobby. Accept a complete, unambiguous join
-// through Blizzard metadata only. Never assign a PID by array order.
-function tournamentPair(players: Json[], bySlot: Map<number, Json>, metadata: unknown) {
+// Older events may contain only the winner's and loser's tracker IDs, or no
+// player metadata at all. Verify races using the actual starting unit tags.
+// Never infer a seat from a single unit, from color or from serialization order.
+function startingRaces(events: Iterable<TrackerEvent>) {
+  const layouts = [
+    ["Terran", "CommandCenter", "SCV"],
+    ["Protoss", "Nexus", "Probe"],
+    ["Zerg", "Hatchery", "Drone"]
+  ] as const;
+  const counts = new Map<number, Map<string, number>>();
+  const tags = new Set<number>();
+  let seen = 0;
+  for (const e of events) {
+    if (e.gameloop !== 0 || ++seen > 5000) break;
+    if (e.eventType !== TRACKER_TYPES[1] || !e.payload) continue;
+    const p = e.payload, pid = p.m_upkeepPlayerId;
+    if (!integer(pid) || !pid || p.m_controlPlayerId !== pid) continue;
+    const unit = text(p.m_unitTypeName);
+    if (!layouts.some(([, base, worker]) => unit === base || unit === worker)) continue;
+    const tag = trackerTag(p);
+    if (tag == null || tags.has(tag)) return;
+    tags.add(tag);
+    const roster = counts.get(pid) ?? new Map<string, number>();
+    roster.set(unit, (roster.get(unit) ?? 0) + 1);
+    counts.set(pid, roster);
+  }
+  if (counts.size !== 2) return;
+  const result = new Map<number, string>();
+  for (const [pid, roster] of counts) {
+    const side = layouts.find(([, base, worker]) =>
+      roster.size === 2 && roster.get(base) === 1 && roster.get(worker) === 12);
+    if (!side) return;
+    result.set(pid, side[0]);
+  }
+  return result;
+}
+
+// Observers can shift just one slot into the other player's tracker slot.
+// Match both sides of the duel independently. A mirror needs explicit results.
+function tournamentPair(players: Json[], bySlot: Map<number, Json>, metadata: unknown,
+                        initial?: Map<number, string>) {
   const raw = object(metadata).Players;
-  if (players.length !== 2 || bySlot.size !== 2 || !Array.isArray(raw) || raw.length !== 2 ||
-    players[0].m_teamId === players[1].m_teamId || players[0].m_result === players[1].m_result) return;
-  const mapping = new Map<number, Json>();
+  if (players.length !== 2 || bySlot.size !== 2 ||
+      players[0].m_teamId === players[1].m_teamId || players[0].m_result === players[1].m_result) return;
+  if (raw != null && (!Array.isArray(raw) || raw.length !== 2)) return;
+  const mapping = new Map<Json, Json>();
   const used = new Set<number>();
   for (const player of players) {
-    const slot = player.m_workingSetSlotId;
     const result = player.m_result === 1 ? "Win" : player.m_result === 2 ? "Loss" : undefined;
-    if (!integer(slot) || bySlot.has(slot) || player.m_control !== 2 || !result) return;
-    const race = text(player.m_race, 24);
-    const matching = raw.map(object).filter(row => row.Result === result && assignedRace(row.AssignedRace) === race);
-    const pid = matching[0]?.PlayerID;
-    if (matching.length !== 1 || !integer(pid) || used.has(pid)) return;
+    if (player.m_control !== 2 || !result) return;
+    const race = normalizeRace(text(player.m_race, 24));
+    let pid: unknown;
+    if (Array.isArray(raw)) {
+      const match = raw.map(object).filter(row => row.Result === result);
+      if (match.length !== 1) return;
+      pid = match[0].PlayerID;
+      const assigned = match[0].AssignedRace;
+      if (assigned == null ? !initial : assignedRace(assigned) !== race) return;
+    } else if (initial) {
+      const candidates = [...initial].filter(([, startingRace]) => startingRace === race);
+      if (candidates.length !== 1) return;
+      pid = candidates[0][0];
+    }
+    if (!integer(pid) || used.has(pid) || (initial && initial.get(pid) !== race)) return;
     const setup = [...bySlot.values()].filter(s => s.m_playerId === pid);
     if (setup.length !== 1) return;
-    mapping.set(slot, setup[0]);
+    mapping.set(player, setup[0]);
     used.add(pid);
   }
   return mapping;
 }
 
 /** Authoritative tracker PID joined via lobby working-set slots; never assume pid=index+1. */
-export function postmatchRoster(details: Json, init: Json, setup: readonly TrackerEvent[], metadata?: unknown): PostmatchPlayer[] {
+export function postmatchRoster(details: Json, init: Json, setup: readonly TrackerEvent[], metadata?: unknown,
+                                opening?: () => Iterable<TrackerEvent>): PostmatchPlayer[] {
   if (!Array.isArray(details.m_playerList) || details.m_playerList.length > 32) throw Error("Unsupported replay roster");
   const sync = object(init.m_syncLobbyState), lobby = object(sync.m_lobbyState);
   const rawSlots = Array.isArray(lobby.m_slots) ? lobby.m_slots.map(object) : [];
@@ -109,26 +158,37 @@ export function postmatchRoster(details: Json, init: Json, setup: readonly Track
   }
   const participants = details.m_playerList.map(object).filter(item => item.m_observe === undefined || item.m_observe === 0);
   const known = new Set(participants.map(item => item.m_workingSetSlotId));
-  if (known.size !== participants.length) throw Error("Duplicate replay player slot");
+  const invalidSlots = known.size !== participants.length || participants.some(p => !integer(p.m_workingSetSlotId));
+  const usableLobby = !invalidSlots && slots.length > 0 && participants.every(p =>
+    slots.filter(s => s.m_workingSetSlotId === p.m_workingSetSlotId).length === 1);
+  // Only decode the initial frame when an incomplete or undecodable lobby
+  // needs corroborating evidence. Regular ladder games use the lobby directly.
+  const initial = opening && !usableLobby && participants.length === 2 && bySlot.size === 2
+    ? startingRaces(opening()) : undefined;
+  const remapped = !usableLobby && (initial || (!slots.length && !invalidSlots))
+    ? tournamentPair(participants, bySlot, metadata, initial) : undefined;
+  if (invalidSlots && !remapped) throw Error("Duplicate replay player slot");
+  const needsRemap = [...known].some(id => !integer(id) || !bySlot.has(id));
+  if (initial && needsRemap && !remapped) throw Error("Replay player has no authoritative tracker PID");
   const unmatched = [...bySlot.keys()].filter(slot => !known.has(slot));
   // Lobby observers can leave an active player in working slot 14/15.
   // A single missing pair can be resolved by elimination, never by list order.
   const onlyRemaining = slots.length === 0 && bySlot.size === known.size && unmatched.length === 1
     ? bySlot.get(unmatched[0]) : undefined;
-  const remapped = slots.length === 0 && unmatched.length === 2
-    ? tournamentPair(participants, bySlot, metadata) : undefined;
   const players: PostmatchPlayer[] = [];
   for (const item of participants) {
     const working = item.m_workingSetSlotId;
-    if (!integer(working) || !integer(item.m_teamId)) throw Error("Replay player slot/team is missing");
+    if ((!integer(working) && !remapped) || !integer(item.m_teamId)) throw Error("Replay player slot/team is missing");
     const matching = slots.map((slot, index) => ({slot, index})).filter(({slot}) => slot.m_workingSetSlotId === working);
-    if (slots.length && matching.length !== 1) throw Error("Working-set slot is ambiguous");
-    const matched = matching[0], setupPlayer = bySlot.get(matched ? matched.index : working) ?? onlyRemaining ?? remapped?.get(working);
+    if (slots.length && matching.length !== 1 && !remapped) throw Error("Working-set slot is ambiguous");
+    const matched = matching.length === 1 && integer(working) ? matching[0] : undefined;
+    const mappedSlot = matched ? matched.index : working;
+    const setupPlayer = remapped?.get(item) ?? (integer(mappedSlot) ? bySlot.get(mappedSlot) : undefined) ?? onlyRemaining;
     if (!setupPlayer || !integer(setupPlayer.m_playerId)) throw Error("Replay player has no authoritative tracker PID");
     if (matched && matched.slot.m_userId != null && setupPlayer.m_userId != null && matched.slot.m_userId !== setupPlayer.m_userId) throw Error("Lobby and tracker player identities disagree");
     const name = text(item.m_name).replace(/^.*?<sp\s*\/>/i, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
     if (!name) throw Error("Replay player name is missing");
-    const race = text(item.m_race, 24);
+    const race = normalizeRace(text(item.m_race, 24));
     const id = object(item.m_toon).m_region;
     const region = id === 1 ? "US" : id === 2 ? "EU" : id === 3 ? "KR" : id === 5 ? "CN" : undefined;
     players.push({
@@ -309,7 +369,7 @@ export function buildPostmatchFacts(input: FactsInput): Json {
       minerals: teamLoss(team, "minerals"), gas: teamLoss(team, "gas"),
     });
   }
-  return {id:input.id??createHash("sha256").update(JSON.stringify({elapsed,gameSeconds,players,story:mappedStory,events,resourceTimeline})).digest("hex"),animation:"fountain",duration,flight_seconds:flight,timeline_seconds:timeline,game_seconds:gameSeconds,elapsed_gameloops:elapsed,map:text(input.map,256),players:players.map(p => trades.has(p.pid) ? {...p, trade: trades.get(p.pid)} : p),teams:teamIds.map((_,team)=>({label:players.filter(p=>p.team===team).map(p=>p.name).join(" + ").slice(0,512)})),events,resource_timeline:resourceTimeline,economy,resource_basis:"PlayerStats Lost Army+Economy+Technology, negatives clamped per category; latest snapshot, no interpolation",excluded:deaths.length-events.length,policy:"enemy_kill_candidates_not_verified_combat_losses",map_background:{status:"unavailable",basis:"tracker_events_not_continuous_positions",reason:"Локальная карта недоступна; показана схема"},story:{schema_version:1,tracker_revision:6,deposits,events:mappedStory,bounds:Number.isFinite(minX)?{min_x:minX,max_x:maxX,min_y:minY,max_y:maxY}:null,basis:"tracker_events_not_continuous_positions",movement:{schema_version:1,status:movementError?"unavailable":"available",basis:"SUnitPositionsEvent_approximate_samples_not_continuous_paths",samples:movementError?[]:movement.map(mapped),sampled_units:sampled.size,unknown_samples:unknownSamples,game_clock_hz:22.4,max_connect_ticks:480,fresh_ticks:240,max_connect_distance:16,cargo:"not_observed_by_tracker_no_route_inference",...(movementError?{reason:movementError}:{})}}};
+  return {id:input.id??createHash("sha256").update(JSON.stringify({elapsed,gameSeconds,players,story:mappedStory,events,resourceTimeline})).digest("hex"),animation:"fountain",duration,flight_seconds:flight,timeline_seconds:timeline,game_seconds:gameSeconds,elapsed_gameloops:elapsed,map:text(input.map,256),players:players.map(p => trades.has(p.pid) ? {...p, trade: trades.get(p.pid)} : p),teams:teamIds.map((_,team)=>({label:players.filter(p=>p.team===team).map(p=>p.name).join(" + ").slice(0,512)})),events,resource_timeline:resourceTimeline,economy,resource_basis:"PlayerStats Lost Army+Economy+Technology, negatives clamped per category; latest snapshot, no interpolation",excluded:deaths.length-events.length,policy:"enemy_kill_candidates_not_verified_combat_losses",map_background:{status:"unavailable",basis:"tracker_events_not_continuous_positions",reason:"Локальная карта недоступна; показана схема"},story:{schema_version:1,tracker_revision:7,deposits,events:mappedStory,bounds:Number.isFinite(minX)?{min_x:minX,max_x:maxX,min_y:minY,max_y:maxY}:null,basis:"tracker_events_not_continuous_positions",movement:{schema_version:1,status:movementError?"unavailable":"available",basis:"SUnitPositionsEvent_approximate_samples_not_continuous_paths",samples:movementError?[]:movement.map(mapped),sampled_units:sampled.size,unknown_samples:unknownSamples,game_clock_hz:22.4,max_connect_ticks:480,fresh_ticks:240,max_connect_distance:16,cargo:"not_observed_by_tracker_no_route_inference",...(movementError?{reason:movementError}:{})}}};
 }
 
 type DecodeContext = {header:Json;details:Json;protocol:{decodeReplayInitData(bytes:unknown):Json;iterateGameEvents(bytes:unknown,options:{decode:"full";eventTypes:readonly string[]}):Iterable<TrackerEvent>;iterateTrackerEvents(bytes:unknown,options:{decode:"full";eventTypes:readonly string[]}):Iterable<TrackerEvent>};readFile(name:string):Promise<Buffer>;close():Promise<void>};
@@ -402,7 +462,8 @@ export async function readPostmatchFacts(replayPath: string, duration = 20): Pro
       // Old or custom games can lack metadata. All normal replay features
       // still work. In particular, missing APM is never replaced with zero.
     }
-    const players = withMatchMetrics(postmatchRoster(ctx.details, init, setup, matchMetadata), matchMetadata);
+    const opening = () => ctx.protocol.iterateTrackerEvents(tracker,{decode:"full",eventTypes:[TRACKER_TYPES[1]]});
+    const players = withMatchMetrics(postmatchRoster(ctx.details, init, setup, matchMetadata, opening), matchMetadata);
     const raw=JSON.parse(await readFile(require.resolve("@replaysremastered/sc2readerjs/src/data/units/unit_info.json"),"utf8")) as Record<string,Record<string,Json>>;
     const registry=new Map<string,Json>();for(const race of Object.values(raw))for(const [name,flags]of Object.entries(race))registry.set(name.toLowerCase(),flags);
     const category=(unit:string):Category=>{

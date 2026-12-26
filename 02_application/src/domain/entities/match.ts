@@ -15,14 +15,35 @@ export type Match = {
   readonly mmrAfter?: number;
   readonly durationSeconds?: number;
   readonly replayPath?: string;
+  readonly replaySha256?: string;
+  readonly replayGameId?: string;
+  readonly opponentToon?: string;
+  /** Name observed by the SC2 client before any external nickname enrichment. */
+  readonly detectedOpponentName?: string;
+  /** Optional opaque battlenet:: link key, distinct from the replay's three-part profile. */
+  readonly liveOpponentKey?: string;
+  readonly liveStartedAt?: string;
   readonly favorite: boolean;
   readonly notes: readonly string[];
   readonly createdAt: string;
   readonly updatedAt: string;
 };
 
+/** Only games before this encounter belong in the live announcement.
+ * Use the persisted id, since polls, reconnects and late result samples may reuse it. */
+export function previousMeetings(matches: readonly Match[], current: Match) {
+  const prior = matches.filter(match => match.opponentId === current.opponentId && match.id !== current.id);
+  return {
+    encounters: prior.length,
+    wins: prior.filter(match => match.result === "win").length,
+    losses: prior.filter(match => match.result === "loss").length
+  };
+}
+
 export type ReplayMetadata = {
   readonly replayPath: string;
+  readonly replaySha256?: string;
+  readonly replayGameId?: string;
   readonly playedAt?: string;
   readonly map?: string;
   readonly result?: MatchResult;
@@ -49,6 +70,14 @@ export type CreateMatchInput = {
   readonly mmrAfter?: number;
   readonly durationSeconds?: number;
   readonly replayPath?: string;
+  readonly replaySha256?: string;
+  readonly replayGameId?: string;
+  readonly opponentToon?: string;
+  /** Name observed by the SC2 client before any external nickname enrichment. */
+  readonly detectedOpponentName?: string;
+  /** Optional opaque battlenet:: link key, distinct from the replay's three-part profile. */
+  readonly liveOpponentKey?: string;
+  readonly liveStartedAt?: string;
   readonly favorite?: boolean;
   readonly notes?: readonly string[];
   readonly now?: string;
@@ -69,6 +98,12 @@ export function createMatch(input: CreateMatchInput): Match {
     mmrAfter: input.mmrAfter,
     durationSeconds: normalizeOptionalNumber(input.durationSeconds),
     replayPath: normalizeOptionalString(input.replayPath),
+    replaySha256: input.replaySha256,
+    replayGameId: input.replayGameId,
+    opponentToon: input.opponentToon,
+    detectedOpponentName: input.detectedOpponentName,
+    liveOpponentKey: input.liveOpponentKey,
+    liveStartedAt: input.liveStartedAt,
     favorite: input.favorite ?? false,
     notes: input.notes ?? [],
     createdAt: now,
@@ -96,6 +131,8 @@ export function attachReplayMetadata(
     result: metadata.result && metadata.result !== "unknown" ? metadata.result : match.result,
     durationSeconds: normalizeOptionalNumber(metadata.durationSeconds) ?? match.durationSeconds,
     replayPath: normalizeOptionalString(metadata.replayPath) ?? match.replayPath,
+    replaySha256: metadata.replaySha256 ?? match.replaySha256,
+    replayGameId: metadata.replayGameId ?? match.replayGameId,
     updatedAt: now
   };
 }

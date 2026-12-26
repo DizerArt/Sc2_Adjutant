@@ -4,6 +4,7 @@ import type { Opponent } from "../../domain/entities/opponent.js";
 import type { MatchRepository } from "../../domain/repositories/match-repository.js";
 import type { EnrichmentCandidateRepository } from "../../domain/repositories/enrichment-candidate-repository.js";
 import type { OpponentRepository } from "../../domain/repositories/opponent-repository.js";
+import { toonFromProfileId, validToon } from "../../domain/value-objects/sc2-profile.js";
 import { isBarcodeNickname } from "../../domain/value-objects/barcode.js";
 import { createStableEntityId, type EntityId } from "../../domain/value-objects/entity-id.js";
 import { normalizeRace, type Race } from "../../domain/value-objects/race.js";
@@ -27,7 +28,7 @@ export class MergeDuplicateOpponents {
     this.clock = dependencies.clock ?? (() => new Date().toISOString());
   }
 
-  async execute(): Promise<MergeDuplicateOpponentsResult> {
+  async execute(profilesOnly = false): Promise<MergeDuplicateOpponentsResult> {
     const [opponents, matches] = await Promise.all([
       this.dependencies.opponentRepository.findAll(),
       this.dependencies.matchRepository.findAll()
@@ -36,7 +37,7 @@ export class MergeDuplicateOpponents {
       opponents,
       this.dependencies.enrichmentCandidateRepository
     );
-    const groups = groupOpponentsByIdentity(opponents, candidatesByOpponentId);
+    const groups = groupOpponentsByIdentity(opponents, candidatesByOpponentId, profilesOnly);
     let nextOpponents: Opponent[] = [];
     const opponentIdMap = new Map<EntityId, EntityId>();
     const candidateIdMap = new Map<EntityId, EntityId>();
@@ -49,7 +50,10 @@ export class MergeDuplicateOpponents {
         continue;
       }
 
-      const canonical = mergeOpponentGroup(group, matches, this.clock());
+      let canonical = mergeOpponentGroup(group, matches, this.clock());
+      if (opponents.some(o => o.id === canonical.id && !group.includes(o)) || nextOpponents.some(o => o.id === canonical.id)) {
+        canonical = { ...canonical, id: group[0].id };
+      }
       nextOpponents.push(canonical);
       mergedCount += group.length - 1;
 
@@ -59,7 +63,8 @@ export class MergeDuplicateOpponents {
       }
     }
 
-    const pruning = pruneZeroMatchNicknameDuplicates(nextOpponents, matches);
+    const pruning = profilesOnly ? { opponents: nextOpponents, droppedOpponentIds: [] }
+      : pruneZeroMatchNicknameDuplicates(nextOpponents, matches.map(m => remapMatchOpponent(m, opponentIdMap)));
     nextOpponents = pruning.opponents;
     droppedCandidateIds.push(...pruning.droppedOpponentIds);
     mergedCount += pruning.droppedOpponentIds.length;
@@ -97,11 +102,37 @@ export class MergeDuplicateOpponents {
 
 function groupOpponentsByIdentity(
   opponents: readonly Opponent[],
-  candidatesByOpponentId: ReadonlyMap<EntityId, readonly EnrichmentCandidateSnapshot[]>
+  candidatesByOpponentId: ReadonlyMap<EntityId, readonly EnrichmentCandidateSnapshot[]>,
+  profilesOnly: boolean
 ): Map<string, Opponent[]> {
   const groups = new Map<string, Opponent[]>();
+  const profilesByTag = new Map<string, Set<string>>();
+  if (!profilesOnly) for (const opponent of opponents) {
+    const tag = normalizeIdentityKey(opponent.battleTag);
+    const toon = toonFromProfileId(opponent.id) ?? validToon(opponent.profileToon);
+    if (!tag || !toon) continue;
+    const profiles = profilesByTag.get(tag) ?? new Set<string>();
+    profiles.add(toon);
+    profilesByTag.set(tag, profiles);
+  }
 
   for (const opponent of opponents) {
+    // A BattleTag can cover multiple ladder realms. A resolved replay profile
+    // must never collapse back into a same-name or same-BattleTag profile.
+    const unique = profilesByTag.get(normalizeIdentityKey(opponent.battleTag));
+    const toon = toonFromProfileId(opponent.id) ?? validToon(opponent.profileToon) ??
+      (unique?.size === 1 ? [...unique][0] : undefined);
+    if (toon) {
+      const key = "toon:" + toon;
+      const group = groups.get(key) ?? [];
+      group.push(opponent);
+      groups.set(key, group);
+      continue;
+    }
+    if (profilesOnly) {
+      groups.set("unverified:" + opponent.id, [opponent]);
+      continue;
+    }
     const battleTagKey = normalizeIdentityKey(opponent.battleTag);
     if (battleTagKey) {
       const key = `battletag:${battleTagKey}`;
@@ -146,9 +177,9 @@ function groupOpponentsByIdentity(
 
 function mergeOpponentGroup(group: readonly Opponent[], matches: readonly Match[], now: string): Opponent {
   const primary = selectPrimaryOpponent(group);
-  const canonicalId = isBarcodeNickname(primary.nickname)
-    ? primary.id
-    : createStableEntityId("opponent", primary.nickname);
+  const canonicalId = group.find(o => toonFromProfileId(o.id))?.id ??
+    (isBarcodeNickname(primary.nickname) || primary.profileToon || primary.battleTag
+      ? primary.id : createStableEntityId("opponent", primary.nickname));
   const groupIds = new Set(group.map((opponent) => opponent.id));
   const groupMatches = matches.filter((match) => groupIds.has(match.opponentId));
   const latestMatch = [...groupMatches].sort((first, second) => second.playedAt.localeCompare(first.playedAt))[0];
@@ -156,15 +187,18 @@ function mergeOpponentGroup(group: readonly Opponent[], matches: readonly Match[
   return {
     ...primary,
     id: canonicalId,
+    createdAt: group.map(o => o.createdAt).sort()[0],
     race: latestMatch ? normalizeRace(latestMatch.opponentRace) : selectRace(group),
     raceProfiles: mergeRaceProfiles(group),
-    aliases: mergeStrings(group.flatMap((opponent) => opponent.aliases)),
+    aliases: mergeStrings(group.flatMap(opponent => [opponent.nickname, ...opponent.aliases]))
+      .filter(name => name !== primary.nickname),
     notes: mergeStrings(group.flatMap((opponent) => opponent.notes)),
     strategyTags: mergeStrings(group.flatMap((opponent) => opponent.strategyTags)),
     markers: mergeStrings(group.flatMap((opponent) => opponent.markers ?? [])) as Opponent["markers"],
-    battleTag: firstDefined(group.map((opponent) => opponent.battleTag)),
-    mmrAtLastMatch: firstDefined(group.map((opponent) => opponent.mmrAtLastMatch)),
-    league: firstDefined(group.map((opponent) => opponent.league)),
+    revealedNickname: primary.revealedNickname ?? firstDefined(group.map(opponent => opponent.revealedNickname)),
+    battleTag: primary.battleTag ?? firstDefined(group.map((opponent) => opponent.battleTag)),
+    mmrAtLastMatch: primary.mmrAtLastMatch ?? firstDefined(group.filter(o => o.race === primary.race).map(o => o.mmrAtLastMatch)),
+    league: primary.league ?? firstDefined(group.filter(o => o.race === primary.race).map(o => o.league)),
     confidenceScore: maxConfidence(group),
     lastMatchDate: latestMatch?.playedAt ?? firstDefined(group.map((opponent) => opponent.lastMatchDate)),
     updatedAt: now
@@ -179,8 +213,14 @@ function mergeRaceProfiles(group: readonly Opponent[]): Opponent["raceProfiles"]
       const normalizedRace = normalizeRace(race);
       const existing = profiles[normalizedRace];
 
-      if (!existing || profile.updatedAt.localeCompare(existing.updatedAt) > 0) {
-        profiles[normalizedRace] = profile;
+      if (!existing) profiles[normalizedRace] = profile;
+      else {
+        const [older, newer] = profile.updatedAt > existing.updatedAt ? [existing, profile] : [profile, existing];
+        profiles[normalizedRace] = {
+          ...older, ...newer,
+          notes: mergeStrings([...(older.notes ?? []), ...(newer.notes ?? [])]),
+          strategyTags: mergeStrings([...(older.strategyTags ?? []), ...(newer.strategyTags ?? [])])
+        };
       }
     }
   }
@@ -236,6 +276,9 @@ function pruneZeroMatchNicknameDuplicates(
     const matchCount = matchCounts.get(opponent.id) ?? 0;
     const isStaleDuplicate =
       matchCount === 0 &&
+      !opponent.notes.length && !opponent.strategyTags.length && !opponent.markers?.length &&
+      !Object.values(opponent.raceProfiles ?? {}).some(p => p.notes?.length || p.strategyTags?.length) &&
+      !opponent.profileToon && !toonFromProfileId(opponent.id) &&
       !isBarcodeNickname(opponent.nickname) &&
       (!hasStableOpponentIdentity(opponent) ||
         opponentNameKeys(opponent).some((key) => activeStableNameKeys.has(key))) &&
@@ -365,7 +408,8 @@ function dedupeCandidateSnapshots(
       candidate.race
     ].join("|");
     const current = result.get(key);
-    if (!current || candidateRank(candidate) > candidateRank(current)) {
+    if (!current || candidateRank(candidate) > candidateRank(current) ||
+        (candidateRank(candidate) === candidateRank(current) && candidate.capturedAt > current.capturedAt)) {
       result.set(key, candidate);
     }
   }

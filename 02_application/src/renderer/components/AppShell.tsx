@@ -1,3 +1,4 @@
+import { activeHistoryRow } from "./live-history.js";
 import type { ApplyTags, TagChange } from "../../shared/ipc/strategy-tags.js";
 import { UpdateButton, useComposeUpdates, type UpdateState } from "./ComposeUpdates.js";
 import { uiText } from "../messages.js";
@@ -1654,13 +1655,19 @@ type OpponentWorkspaceProps = {
 };
 
 function OpponentWorkspace(props: OpponentWorkspaceProps) {
+  const active = activeHistoryRow(props.dashboardState.matches, props.dashboardState.monitoring);
+  const history = useMemo(() => active
+    ? props.dashboardState.matches.filter(item => item.match.id !== active.match.id)
+    : props.dashboardState.matches, [props.dashboardState.matches, active]);
   const visibleOpponents = useMemo(
     () =>
       filterAndSortOpponents(
-        props.dashboardState.opponents,
+        active ? props.dashboardState.opponents.map(opponent => opponent.id === active.match.opponentId
+          ? { ...opponent, encounters: Math.max(0, opponent.encounters - 1) }
+          : opponent) : props.dashboardState.opponents,
         props.opponentFilters,
       ),
-    [props.dashboardState.opponents, props.opponentFilters],
+    [props.dashboardState.opponents, props.opponentFilters, active],
   );
   const visibleMatches = useMemo(
     () =>
@@ -1671,10 +1678,10 @@ function OpponentWorkspace(props: OpponentWorkspaceProps) {
   const latestMatch = useMemo(
     () =>
       findLatestMatchForOpponent(
-        props.dashboardState.matches,
+        history,
         props.primaryOpponent?.id,
       ),
-    [props.dashboardState.matches, props.primaryOpponent?.id],
+    [history, props.primaryOpponent?.id],
   );
   const liveRace = props.livePlayer && normalizeRace(props.livePlayer.race);
   const showMatchDetails =
@@ -1716,7 +1723,8 @@ function OpponentWorkspace(props: OpponentWorkspaceProps) {
             latestMatch={latestMatch}
             liveRace={liveRace}
             liveMmr={props.livePlayer?.mmr}
-            matches={props.dashboardState.matches}
+            matches={history}
+            inProgress={active?.match.opponentId === props.primaryOpponent.id}
             onAddInfoClick={props.onAddInfo}
             onMarkerToggle={props.onOpponentMarkerToggle}
             onPreviewVoiceClick={props.onOpponentVoicePreview}
@@ -3325,7 +3333,7 @@ function formatDuration(seconds: number): string {
 }
 
 function formatOpponentRowMeta(opponent: Opponent, t: Translator): string {
-  const parts: string[] = [`${opponent.encounters}${t("game.count")}`];
+  const parts: string[] = opponent.encounters ? [`${opponent.encounters}${t("game.count")}`] : [];
   if (typeof opponent.mmrAtLastMatch === "number") {
     parts.push(`${opponent.mmrAtLastMatch} MMR`);
   }
@@ -4100,33 +4108,19 @@ function findCurrentMatchOpponent(
 ): Opponent | undefined {
   const opponentPlayer = liveOpponentPlayer(monitoring, userName);
   if (!opponentPlayer) return undefined;
-  const opponentName = normalizePlayerIdentityName(opponentPlayer?.name);
+  const active = activeHistoryRow(matches, monitoring);
+  const saved = active && opponents.find(opponent => opponent.id === active.match.opponentId);
+  if (saved && !isLocalOpponentRecord(saved, userName)) return saved;
+  const opponentName = normalizePlayerIdentityName(opponentPlayer.name);
   if (opponentName) {
-    const sessionOpponent = opponents.find(
+    const candidates = opponents.filter(
       (opponent) =>
         !isLocalOpponentRecord(opponent, userName) &&
         [opponent.nickname, opponent.battleTag ?? "", ...opponent.aliases].some(
           (name) => normalizePlayerIdentityName(name) === opponentName,
         ),
     );
-    if (sessionOpponent) {
-      return sessionOpponent;
-    }
-  }
-
-  if (monitoring?.lastSavedMatchId) {
-    const currentMatch = matches.find(
-      (item) => item.match.id === monitoring.lastSavedMatchId,
-    );
-    const matchOpponent = currentMatch
-      ? opponents.find(
-          (opponent) => opponent.id === currentMatch.match.opponentId,
-        )
-      : undefined;
-
-    if (matchOpponent && !isLocalOpponentRecord(matchOpponent, userName)) {
-      return matchOpponent;
-    }
+    if (candidates.length === 1) return candidates[0];
   }
 
   return undefined;

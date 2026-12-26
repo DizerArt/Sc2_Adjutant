@@ -5,7 +5,13 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::LazyLock;
 
+mod expansion;
+mod production;
+
 pub(super) const GUIDANCE: &str = "
+If present, production_windows comes from observed SC2 orders. seconds_with_any_active measures time with at least one active order of this kind across all producers in the stated early window. longest_internal_gap is the longest pause between such intervals of at least eight seconds. Excludes waiting orders. This is neither per-building utilization nor lost production. Compare with arrivals, Orbital morphs, Zerg larva cycles, investment in tech and pressure. Ignore a missing category.
+cc_progress_stall brackets 5+ seconds of at most one percentage point of progress on the same Command Center. Compare started with opening_incidents. State the actual delay and whether fighting or a nearby worker loss coincided with it. Never assume every worker near a site was its builder.
+expansion_defense samples the first nearby combat units at an unfinished first expansion. earlier_pair_within_8 means the same attacker and a now distant defender passed within eight map units of each other in the previous 35 seconds. If present, assess the missed interception, site protection and follow-up. Proximity alone cannot establish vision or targeting.
 position_summary measures estimated team coverage, never proof of a player's knowledge, clicks or intent. Town hall sightings are geometric (range to centre, no terrain, scans or spells). Small-group windows count possible observation by 1–3 mobile units, may include harass, and merge gaps of up to 10 seconds. A missing sighting does not prove a lack of scouting. Times are sampled and rounded. at_site_from is first sampled ground placement by minerals including construction. In fights compare field units within 14 cells of the loss centre. Align nearby_counts with the three supplied times around the first loss. approached and moved_away count units present in the middle snapshot that moved at least 4 cells toward the centre since the first or away by the third, respectively. These are local counts including support, not combat value or proof they attacked. Approach and withdrawal counts indicate net displacement, not path or orders. Compare control cautiously to actual losses, reinforcement and timings. In team games these figures include teammates.
 ";
 
@@ -23,16 +29,17 @@ struct Sample {
     y: u16,
 }
 
-struct Tracks {
+struct Tracks<'a> {
+    orders: &'a [u8],
     last: u32,
     paths: HashMap<u32, Vec<Sample>>,
 }
 
-impl Tracks {
+impl<'a> Tracks<'a> {
     // Matches motion/tracks.rs and renderer/analysis/positions.ts. A jump in
     // loop number is valid only for a stationary run or a hidden unit,
     // e.g. a Marine reappearing after a long flight in a Medivac.
-    fn decode(mut data: &[u8], duration: u32) -> Option<Self> {
+    fn decode(mut data: &'a [u8], duration: u32) -> Option<Self> {
         fn word(data: &mut &[u8]) -> Option<u32> {
             let bytes = data.split_off(..4)?;
             Some(u32::from_le_bytes(bytes.try_into().ok()?))
@@ -103,15 +110,19 @@ impl Tracks {
                 return None;
             }
         }
-        // The optional production timeline belongs to Roster. Keep it out
-        // of the coach input and reject malformed or unknown extensions.
+        // Only a supported local extension may be interpreted. The raw queue
+        // is never serialized as part of the review.
         if !data.is_empty() {
             let len = u32::from_le_bytes(data.get(4..8)?.try_into().ok()?) as usize;
             if data.get(..4)? != b"ORD1" || len > 4 * 1024 * 1024 || len + 8 != data.len() {
                 return None;
             }
         }
-        Some(Self { last, paths })
+        Some(Self {
+            last,
+            paths,
+            orders: data.get(8..).unwrap_or_default(),
+        })
     }
 
     fn at(&self, tag: u32, tick: u32) -> Option<Point> {
@@ -609,6 +620,7 @@ pub(super) fn summarize(
     let mut events = rows(&facts["story"]["events"]).iter().peekable();
     let mut recon = [Recon::default(), Recon::default()];
     let mut presence = Presence::new(facts, team);
+    let mut defense = expansion::Screen::new(facts, team, hz);
     let mut budget = 64_000_000usize;
     let mut ever_seen = [false; 2];
     let mut units = Vec::new();
@@ -639,6 +651,7 @@ pub(super) fn summarize(
             }
         }
         if let Some(&sec) = sample.get(&tick) {
+            defense.observe(sec, &units);
             if let Some(activity) = presence.as_mut() {
                 activity.observe(sec, &units);
             }
@@ -658,9 +671,14 @@ pub(super) fn summarize(
         .iter()
         .filter_map(|f| f.result(&frames, hz))
         .collect::<Vec<_>>();
+    let mut data = json!({"through":clock(tracks.last as f64/hz),"sample_seconds":stride,
+        "scouting":{"your_team":own.result(facts,hz),"opposing_team":opposing.result(facts,hz)},"fights":summary});
+    defense.finish(&mut data);
+    if let Some(measured) = production::summarize(tracks.orders, facts, team, tracks.last, hz) {
+        data["production_windows"] = measured;
+    }
     Some(Summary {
-        data: json!({"through":clock(tracks.last as f64/hz),"sample_seconds":stride,
-        "scouting":{"your_team":own.result(facts,hz),"opposing_team":opposing.result(facts,hz)},"fights":summary}),
+        data,
         presence: presence.map(Presence::result).unwrap_or_default(),
     })
 }

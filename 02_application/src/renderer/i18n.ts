@@ -248,6 +248,7 @@ const dictionary = {
     "profile.battleTag": "BattleTag",
     "profile.confidence": "Confidence",
     "profile.encounters": "Encounters",
+    "profile.firstMeeting": "First meeting",
     "profile.estimatedHint":
       "Estimated from strategy tags. Add more tags for a sharper read.",
     "profile.high": "High",
@@ -647,6 +648,7 @@ const dictionary = {
     "profile.battleTag": "BattleTag",
     "profile.confidence": "Доверие",
     "profile.encounters": "Встречи",
+    "profile.firstMeeting": "Первая встреча",
     "profile.estimatedHint":
       "Оценка по тегам стратегии. Добавьте больше тегов для точности.",
     "profile.high": "Высок.",
