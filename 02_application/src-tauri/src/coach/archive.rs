@@ -102,7 +102,16 @@ async fn offline_replay_archive() {
             );
             max_input = max_input.max(body.len());
             let data: Value = serde_json::from_str(body).unwrap();
-            for field in ["tag", "pid", "x", "y", "replay_mmr", "region", "human"] {
+            for field in [
+                "tag",
+                "pid",
+                "x",
+                "y",
+                "replay_mmr",
+                "opening_mechanics",
+                "region",
+                "human",
+            ] {
                 assert!(!body.contains(&format!("\"{field}\":")));
             }
             assert_eq!(review.build_times.first().unwrap(), "0:00");
@@ -134,7 +143,10 @@ async fn offline_replay_archive() {
             with_apm += usize::from(player["apm"].is_number());
             if let Some(p) = data["performance"]["players"].as_object() {
                 eligible += 1;
-                rated += usize::from(p["you"]["estimate_allowed"] == true);
+                rated += usize::from(
+                    player["opening_mechanics"]["estimate"].is_u64()
+                        || p["you"]["estimate_allowed"] == true,
+                );
                 assert_eq!(p.len(), rows(&facts["players"]).len());
                 assert!(p.len() <= 8);
                 assert_eq!(p["you"]["apm"], player["apm"]);
@@ -180,6 +192,29 @@ async fn offline_replay_archive() {
                 let required = rows(&schema["player_levels"]["required"]);
                 assert_eq!(required.len(), p.len());
                 assert!(required.iter().all(|r| p.contains_key(r.as_str().unwrap())));
+                if p.len() == 2 {
+                    // Rejoin a text-only reply from both perspectives. The local
+                    // prediction must survive the native projection on its own PID.
+                    let answer =
+                        serde_json::json!({"evidence":"Opening", "uncertainty":"One game"});
+                    let mock = serde_json::json!({"you":answer,"opponent_1":answer});
+                    let levels = review.levels.as_ref().unwrap().parse(&mock).unwrap();
+                    assert_eq!(levels["method"], "mechanics-4m");
+                    assert_eq!(rows(&levels["players"]).len(), 2);
+                    for seat in rows(&levels["players"]) {
+                        let source = rows(&facts["players"])
+                            .iter()
+                            .find(|side| side["pid"] == seat["pid"])
+                            .unwrap();
+                        assert_eq!(source["pid"] == pid, seat["role"] == "you");
+                        assert_eq!(seat["estimate"], source["opening_mechanics"]["estimate"]);
+                        assert!(
+                            seat["band"].is_null()
+                                || seat["band"]["league"].is_string()
+                                || levels["region"] == "CN"
+                        );
+                    }
+                }
             } else {
                 assert!(data["performance"]["unavailable"].is_string());
                 assert!(schema.get("player_levels").is_none());

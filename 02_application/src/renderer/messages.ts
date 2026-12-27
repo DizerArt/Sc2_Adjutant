@@ -19,7 +19,7 @@ const labels = {
   coachTopicMmr: ["MMR", "MMR", "MMR"],
   coachShareMoment: ["Include replay time", "Указать момент игры", "Spielzeit angeben"],
   coachShareGap: ["Share the rounded MMR difference", "Поделиться разницей MMR", "Gerundete MMR-Differenz teilen"],
-  coachGapExplanation: ["Coach estimate minus the selected player’s replay MMR, rounded to the nearest 100. A minus sign means the estimate was too low.", "Оценка тренера минус MMR выбранного игрока из реплея. Разница округлена до сотни. Минус означает занижение.", "Schätzung minus Replay-MMR des ausgewählten Spielers, auf Hunderter gerundet. Ein Minus bedeutet, dass die Schätzung zu niedrig war."],
+  coachGapExplanation: ["Saved estimate minus the selected player’s replay MMR, rounded to the nearest 100. A minus sign means the estimate was too low.", "Сохранённая оценка минус MMR выбранного игрока из реплея. Разница округлена до сотни. Минус означает занижение.", "Gespeicherte Schätzung minus Replay-MMR des ausgewählten Spielers, auf Hunderter gerundet. Ein Minus bedeutet, dass die Schätzung zu niedrig war."],
   coachFeedbackText: ["Comment (optional)", "Комментарий (необязательно)", "Kommentar (optional)"],
   coachFeedbackPlaceholder: ["What was your plan? What did the coach get right or miss? Include a time if it helps.", "Каков был план на игру? Что тренер понял правильно, а что упустил? Можно указать время.", "Was war dein Plan? Was hat der Coach richtig erkannt oder übersehen? Gib bei Bedarf die Spielzeit an."],
   coachFeedbackPreview: ["Preview report text", "Посмотреть текст отзыва", "Text vor dem Senden prüfen"],
@@ -268,6 +268,33 @@ const labels = {
   suggestedTimesFromTheStartOfYourNext: ["Suggested times from the start of your next game. Orders show when to start production.", "Примерное время от старта следующей игры. Для заказов указано начало производства.", "Die Zeiten beziehen sich auf den Start der nächsten Partie. Produktionsaufträge sind nach Startzeit sortiert."],
   checkpointForTheNextGame: ["Checkpoint for the next game", "Что проверить в следующей игре", "Ziel für das nächste Spiel"],
   playerLevel: ["Player level", "Уровень игроков", "Spielstärke"],
+  openingMmr: ["Mechanics MMR", "MMR по механике", "MMR nach Spielmechanik"],
+  openingMmrHint: [
+    "Calculated on this device from race and the first four minutes of commands, selections, control groups, camera jumps and pauses. The table shows a few of these signals. One opening can differ sharply from ladder form.",
+    "Adjutant учитывает расу, команды, выделения, группы, перемещения камеры и паузы за первые четыре минуты. В таблице показана часть этих данных. Расчёт идёт на ПК. Одна партия может сильно отличаться от обычной игры на ладдере.",
+    "Adjutant wertet Volk, Befehle, Auswahl, Steuerungsgruppen, Kamerasprünge und Pausen der ersten vier Minuten lokal aus. Die Tabelle zeigt einige dieser Werte. Eine Eröffnung kann stark von der üblichen Ranglistenleistung abweichen."
+  ],
+  openingMmrReview: [
+    "Adjutant estimates MMR locally from 0:00 to 4:00. The coach assesses the whole game. The range is illustrative.",
+    "Adjutant оценивает MMR на ПК по механике с 0:00 до 4:00. Коуч разбирает всю игру. Диапазон ориентировочный.",
+    "Adjutant schätzt die MMR lokal anhand der Spielmechanik von 0:00 bis 4:00. Der Coach bewertet die ganze Partie. Die Spanne dient zur Orientierung."
+  ],
+  openingMmrShort: [
+    "MMR requires four full minutes of play.",
+    "Для оценки MMR нужны четыре полные минуты игры.",
+    "Für die MMR-Schätzung sind vier volle Spielminuten nötig."
+  ],
+  openingMmrMissing: [
+    "A local MMR estimate requires a standard 1v1 with 12 workers per side, a supported patch and enough recorded commands through 4:00.",
+    "Для оценки MMR нужна стандартная дуэль с 12 рабочими у каждого, поддерживаемая версия игры и достаточно команд до 4:00.",
+    "Die lokale MMR-Schätzung erfordert ein Standard-1v1 mit je 12 Arbeitern, einen unterstützten Patch und genügend aufgezeichnete Befehle bis 4:00."
+  ],
+  openingMmrCommands: ["Commands after filtering repeats", "Команды без частых повторов", "Befehle ohne schnelle Wiederholungen"],
+  openingMmrMetric: ["Metric", "Показатель", "Messwert"],
+  openingMmrGroups: ["Control groups used", "Группы управления", "Kontrollgruppen"],
+  openingMmrCamera: ["Commands after camera jumps", "Команды после скачка камеры", "Befehle nach Kamerasprüngen"],
+  openingMmrActivity: ["Active 10-second intervals", "Активные отрезки по 10 с", "Aktive 10-s-Fenster"],
+  openingMmrLegacy: ["Saved AI estimate", "Сохранённая оценка ИИ", "Gespeicherte KI-Schätzung"],
   season: ["Season ", "Сезон ", "Saison "],
   performanceInThisMatchTheLeagueReflectsThe: ["One-game estimate. The league follows the central estimate. The range is illustrative and has no measured probability.", "Оценка исполнения в одной партии. Лига указана по центральной оценке. Вероятность попадания в диапазон неизвестна.", "Einschätzung für eine Partie. Die Liga folgt dem Schätzwert. Für die Spanne gibt es keine gemessene Trefferwahrscheinlichkeit."],
   estimateMinusReplay: ["Estimate − replay", "Оценка − MMR из файла", "Schätzung − Replay-MMR"],
@@ -305,7 +332,7 @@ const labels = {
   wholeMapLossesBetweenTwoSamplesOverlappingEngagements: ["Whole-map losses between two samples. Overlapping engagements are skipped.", "Считаем потери на всей карте между двумя замерами. Пропускаем одновременные бои.", "Verluste auf der gesamten Karte zwischen zwei Messpunkten. Gleichzeitige Gefechte werden übersprungen."],
   incomeAndTradesCombineMineralsAndGasApm: ["Income and trades combine minerals and gas. APM includes repeated actions.", "Доход и размены указаны в минералах и газе. APM включает повторные действия.", "Einkommen und Tauschwerte umfassen Mineralien und Gas. APM zählt auch wiederholte Befehle."],
   countsSamplesWithACapBelow200Reaching: ["Counts samples with a cap below 200. Reaching the cap alone does not prove a production stall.", "Учитываются замеры при лимите ниже 200. Выход на лимит сам по себе не доказывает простой производства.", "Gezählt werden Messpunkte mit einem Limit unter 200. Das Erreichen des Limits allein belegt keinen Produktionsstopp."],
-  replayMmrStaysOnThisComputerWhenAvailable: ["The model does not receive your replay MMR. When available, you can compare it with the estimate after the review.", "Если в реплее есть MMR, его можно сверить с оценкой после разбора. Модель его не получает.", "Das Modell erhält die Replay-MMR nicht. Nach der Analyse kannst du sie mit der Schätzung vergleichen, sofern sie verfügbar ist."],
+  replayMmrStaysOnThisComputerWhenAvailable: ["Replay MMR stays on this device. For eligible duels, you can compare it with the opening estimate before requesting a review.", "MMR из файла остаётся на ПК. В подходящих дуэлях его можно сверить с оценкой по механике ещё до запроса к ИИ.", "Die Replay-MMR bleibt auf diesem Gerät. Bei geeigneten Duellen kannst du sie schon vor der KI-Anfrage mit der Schätzung vergleichen."],
   from200ShareOfArmySamplesWith: ["From 2:00, share of army samples with at least one combat or support unit closer to an enemy start. The next row requires three or more such units.", "С 2:00 считаем долю замеров с армией, когда на чужой половине есть хотя бы один боевой юнит или юнит поддержки. Во втором показателе их минимум три. Учитывается близость к стартовым базам.", "Anteil der Messpunkte ab 2:00, bei denen mindestens eine Kampf- oder Unterstützungseinheit näher am gegnerischen Startpunkt war. Die nächste Zeile zählt mindestens drei solche Einheiten."],
   ownMain: ["own main", "свой мейн", "eigene Hauptbasis"],
   ownExpansion: ["own expansion", "свой экспанд", "eigene Expansion"],

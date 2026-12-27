@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { CoachPreviewData, CoachRun, ReplayData } from "../../../src/shared/ipc/analysis.js";
 import { arrivalSeconds, beforeLossSeconds, checkpointSeconds, constructionSeconds, MatchEvidence } from "../../../src/renderer/analysis/CoachPreview.js";
 import { CoachResponse } from "../../../src/renderer/analysis/CoachResponse.js";
-import { estimateGap } from "../../../src/renderer/analysis/CoachInsights.js";
+import { estimateGap, OpeningMechanics, PlayerLevels } from "../../../src/renderer/analysis/CoachInsights.js";
 import { CoachComparison, splitRuns, totalUsage } from "../../../src/renderer/analysis/CoachComparison.js";
 
 const models = [
@@ -18,6 +18,45 @@ function run(id: string, model = models[0].id): CoachRun {
     review: { summary: "Summary", advice: [], drill: "Practice" },
   };
 }
+
+describe("offline opening MMR", () => {
+  const game = {
+    blizzard_map: true, unscaled: false, game_seconds: 327,
+    players: [1, 2].map(n => ({
+      name: "Player " + n, color: null, pid: n, team: n - 1, human: true, replay_mmr: 5890 + n,
+      opening_mechanics: { estimate: 4000 + n * 100, active_windows: 22, spaced_commands: 135, groups: 4, camera_commands: 12 },
+    })),
+  };
+  it("works without an API connection and keeps replay ratings hidden in every language", () => {
+    for (const locale of ["en", "ru", "de"] as const) {
+      const html = renderToStaticMarkup(createElement(OpeningMechanics, { game, locale }));
+      expect(html).toContain("0:00–4:00");
+      expect(html).toContain("4100");
+      expect(html).toContain("4200");
+      expect(html).toContain("22/24");
+      expect(html).not.toMatch(/5891|5892/);
+      expect(html).toContain('aria-pressed="false"');
+    }
+    const short = { ...game, game_seconds: 231, players: game.players.map(p => ({ ...p, opening_mechanics: undefined })) };
+    expect(renderToStaticMarkup(createElement(OpeningMechanics, { game: short, locale: "ru" }))).toContain("четыре полные минуты");
+    const team = { ...game, players: [...game.players, ...game.players] };
+    expect(renderToStaticMarkup(createElement(OpeningMechanics, { game: team, locale: "en" }))).toBe("");
+  });
+
+  it("identifies local ratings and preserves the saved point even without league thresholds", () => {
+    const html = renderToStaticMarkup(createElement(PlayerLevels, {
+      locale: "ru", players: game.players, timings: s => s,
+      levels: { region: "CN", season: 69, format: "1v1", method: "mechanics-4m", players: [
+        { pid: 1, role: "you", estimate: 3800, evidence: "First decision", uncertainty: "One game",
+          band: { low: 3300, high: 4300, league: null, confidence: "low" } },
+      ] },
+    }));
+    expect(html).toContain("≈ 3800 MMR");
+    expect(html).toContain("по механике с 0:00 до 4:00");
+    expect(html).toContain("нет надёжных границ лиг");
+    expect(html).not.toMatch(/4100|5891|Сезон/);
+  });
+});
 
 describe("AI coach comparison", () => {
   it("uses the last sample of each model and keeps earlier runs selectable", () => {

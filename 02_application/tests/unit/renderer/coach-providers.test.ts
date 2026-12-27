@@ -20,6 +20,21 @@ const status: KeyStatus = {
 };
 
 describe("choosing a service for AI coach", () => {
+  it("keeps the direct and routed Astra 6.3 choices tied to different connections", () => {
+    const astra = "gpt-6.3-astra", route = "openrouter:openai/" + astra;
+    const both: KeyStatus = {
+      ...status, providers: { ...status.providers, openai: "saved" },
+      models: [...status.models,
+        { provider: "openai", id: astra, label: "GPT-6.3 Astra", input: 8, cached: .4, output: 40 },
+        { provider: "openrouter", id: route, label: "openai/" + astra, input: null, cached: null, output: null }],
+    };
+    const html = renderToStaticMarkup(createElement(ModelOptions, { status: both, selected: direct, filter: "6.3 astra" }));
+    expect(html).toContain('value="gpt-6.3-astra">GPT-6.3 Astra');
+    expect(html).toContain('value="openrouter:openai/gpt-6.3-astra">OR · openai/gpt-6.3-astra');
+    expect(keyFor(status, route)).toBe("saved");
+    expect(keyFor(status, astra)).toBe("empty");
+  });
+
   it("resolves each model against its own key, even if the default has no key", () => {
     expect(keyFor(status, status.model)).toBe("empty");
     expect(keyFor(status, direct)).toBe("saved");

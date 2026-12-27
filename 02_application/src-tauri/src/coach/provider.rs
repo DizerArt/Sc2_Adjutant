@@ -321,6 +321,12 @@ mod tests {
         let secret = "sk-test-fake-credential-for-request-builder";
         for (id, host, header) in [
             ("gpt-6-luna", "api.openai.com", "authorization"),
+            ("gpt-6.3-astra", "api.openai.com", "authorization"),
+            (
+                "openrouter:openai/gpt-6.3-astra",
+                "openrouter.ai",
+                "authorization",
+            ),
             (
                 "anthropic:claude-sonnet-5-5",
                 "api.anthropic.com",
@@ -395,6 +401,12 @@ mod tests {
             }
             if m.provider == OpenRouter {
                 assert_eq!(body["provider"]["allow_fallbacks"], false);
+            }
+            if id == "gpt-6.3-astra" {
+                assert_eq!(body["store"], false);
+                assert_eq!(body["reasoning"]["effort"], "low");
+                assert_eq!(body["text"]["format"]["strict"], true);
+                assert_eq!(body["service_tier"], "default");
             }
         }
     }

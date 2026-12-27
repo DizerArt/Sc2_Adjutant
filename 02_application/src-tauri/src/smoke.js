@@ -634,7 +634,10 @@
       field.dispatchEvent(new Event("change", { bubbles:true }));
     };
     if (!initial.models.some(m => m.id === "gpt-6.1-terra") || !initial.models.some(m => m.id === "gpt-6-luna")
-        || !initial.models.some(m => m.id === "gpt-6.2-sol") || find("#coach-language").options.length !== 3)
+        || !initial.models.some(m => m.id === "gpt-6.2-sol")
+        || !initial.models.some(m => m.id === "gpt-6.3-astra" && m.provider === "openai")
+        || !initial.models.some(m => m.id === "openrouter:openai/gpt-6.3-astra" && m.provider === "openrouter")
+        || find("#coach-language").options.length !== 3)
       throw Error("Missing model or answer language");
     let invalid = false;
     try { await api.saveCoachPreferences("untrusted", "en"); } catch { invalid = true; }
@@ -1157,15 +1160,32 @@
       throw Error("Saved model/language not applied to review");
     }
     const model = find("#review-model");
-    model.value = "gpt-6-luna";
+    model.value = "gpt-6.3-astra";
     model.dispatchEvent(new Event("change", { bubbles:true }));
     await pause(80);
-    if (model.value !== "gpt-6-luna" || (await analysis.keyStatus()).model !== "gpt-6.1-terra") throw Error("One-time model changed the preference");
+    if (model.value !== "gpt-6.3-astra" || (await analysis.keyStatus()).model !== "gpt-6.1-terra") throw Error("One-time model changed the preference");
+    if (data.players.some(p => p.opening_mechanics)) {
+      find(".opening-mmr summary").click();
+      await waitFor(() => find(".opening-mmr[open] .execution-observed"), "Offline opening scores are missing");
+      const scores = document.querySelectorAll(".opening-mmr .execution-observed td");
+      data.players.forEach((p, index) => {
+        const score = p.opening_mechanics?.estimate;
+        if (scores[index]?.textContent !== (score ? "≈ " + score : "—")) throw Error("Opening score belongs to the wrong player");
+      });
+      const toggle = find(".opening-mmr .compare-rating");
+      if (toggle) {
+        if (toggle.getAttribute("aria-pressed") !== "false") throw Error("Replay MMR revealed automatically");
+        toggle.click();
+        await waitFor(() => toggle.getAttribute("aria-pressed") === "true", "No local MMR comparison");
+        toggle.click();
+      }
+      find(".opening-mmr summary").click();
+    }
     find(".coach-preview summary").click();
     await waitFor(() => find(".match-evidence .evidence-raw pre"), "Local preview missing without a key", 30000);
     const input = JSON.parse(find(".evidence-raw pre").textContent);
     if (!input.comparison?.at?.length || input.player_count !== data.players.length ||
-        /"(tag|x|y|pid|owner_pid|owner_name|map|path|replay_mmr|human|region)"\s*:/.test(JSON.stringify(input)))
+        /"(tag|x|y|pid|owner_pid|owner_name|map|path|replay_mmr|opening_mechanics|spaced_commands|human|region)"\s*:/.test(JSON.stringify(input)))
       throw Error("Unexpected preview data");
     if (input.performance?.players) {
       const signals = input.performance.players;

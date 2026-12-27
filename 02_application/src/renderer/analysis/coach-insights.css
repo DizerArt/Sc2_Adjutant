@@ -140,6 +140,18 @@
 .execution-table tbody th { font-weight: 550; }
 .execution-table td { white-space: nowrap; }
 .execution-table .execution-observed { color: var(--cyan); background: #193349; font-weight: 650; }
+.opening-mmr > summary span { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; margin-inline-start: .45em; }
+.opening-mmr .execution-table { margin-bottom: 0; }
+.opening-mmr table { table-layout: fixed; }
+.opening-mmr thead th:first-child { width: 48%; }
+.opening-mmr thead th:not(:first-child) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
+.opening-mmr thead th + th + th { border-inline-start: 5px solid transparent; }
+.opening-mmr .execution-observed td { font-size: 1.12em; }
+.opening-mmr small { line-height: 1.45; }
+@container preview (max-width: 240px) {
+  .opening-mmr .execution-observed td { font-size: 1em; }
+  .opening-mmr .execution-table :is(td,th) { padding-inline: 1px; }
+}
 .compare-rating[aria-pressed=true] { border-color: var(--cyan); }
 .evidence-level { border-block: 1px solid var(--edge); padding-block-end: 2px; }
 .evidence-level > div { background: #101e2e; padding: 8px; margin-bottom: 6px; }

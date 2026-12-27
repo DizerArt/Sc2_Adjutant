@@ -1,5 +1,5 @@
-//! Blind, single-match performance estimates. Account ratings and player
-//! identifiers are never part of the evidence or schema sent to the model.
+//! Keep duel ratings entirely local. The remote coach explains play across
+//! the whole match without seeing either the prediction or the account MMR.
 use super::{INVALID, bounded, clock, evidence, kind, race, rows, spatial};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -36,17 +36,21 @@ fn floors(region: &str, size: usize) -> Option<[u32; 5]> {
     table.get(size.checked_sub(1)?).copied()
 }
 
+enum Rating {
+    Opening(Option<u32>),
+    Team { supported: bool },
+}
+
 struct Seat {
     code: String,
     pid: u64,
-    limited: bool,
-    supported: bool,
+    rating: Rating,
     execution: Value,
 }
 
 pub(super) struct Assessment {
     seats: Vec<Seat>,
-    thresholds: [u32; 5],
+    thresholds: Option<[u32; 5]>,
     region: &'static str,
 }
 
@@ -166,18 +170,22 @@ pub(super) fn collect(
     if seconds < 180. {
         return Err("short");
     }
-    let region = ["US", "EU", "KR"]
+    let region = ["US", "EU", "KR", "CN"]
         .into_iter()
         .find(|r| players.iter().all(|p| p["region"] == *r))
         .ok_or("region")?;
-    let thresholds = floors(region, size).ok_or("region")?;
+    // A duel's local prediction needs no region-specific league cutoffs.
+    let thresholds = floors(region, size);
+    if size > 1 && thresholds.is_none() {
+        return Err("region");
+    }
     let mut seats = Vec::new();
     let mut evidence = serde_json::Map::new();
     let (mut allies, mut opponents) = (0, 0);
-    let comparable = size == 1
-        && matches!(facts["patch"].as_str(), Some("5.0.15" | "5.0.17"))
+    let standard_start = size == 1
         && input["your_workers"]["start"] == 12
         && input["opponent_workers"]["start"] == 12;
+    let comparable = standard_start && matches!(facts["patch"].as_str(), Some("5.0.15" | "5.0.17"));
     for p in players {
         let id = p["pid"].as_u64().ok_or("metadata")?;
         let code = if id == pid {
@@ -197,25 +205,38 @@ pub(super) fn collect(
             }]
         });
         let (mut metrics, supported) = indicators(facts, p, id, hz, movement, workers);
-        let limited = size > 1
-            || seconds < 480.
-            || rows(&metrics["execution"]["phases"]).len() < 3
-            || metrics["apm"].is_null()
-            || metrics["resource_trade"].is_null()
-            || metrics["map_presence"].is_null();
-        metrics["estimate_allowed"] = json!(supported);
+        let rating = if size == 1 {
+            // No fallback to a language model, even if an old cached replay
+            // has good economic samples but lacks the first four minutes of commands.
+            let estimate = p["opening_mechanics"]["estimate"]
+                .as_u64()
+                .filter(|n| {
+                    standard_start
+                        && seconds >= 240.
+                        && facts["patch"] != "5.0.16"
+                        && (100..=10000).contains(n)
+                        && n % 100 == 0
+                })
+                .map(|n| n as u32);
+            Rating::Opening(estimate)
+        } else {
+            metrics["estimate_allowed"] = json!(supported);
+            Rating::Team { supported }
+        };
         let execution = metrics["execution"].clone();
         evidence.insert(code.clone(), metrics);
         seats.push(Seat {
             code,
             pid: id,
-            limited,
-            supported,
+            rating,
             execution,
         });
     }
-    input["performance"] = json!({"format":format!("{size}v{size}"),"season":SEASON,
-        "league_floors_silver_to_master":thresholds, "players":evidence});
+    input["performance"] = json!({"format":format!("{size}v{size}"),"players":evidence});
+    if size > 1 {
+        input["performance"]["season"] = json!(SEASON);
+        input["performance"]["league_floors_silver_to_master"] = json!(thresholds);
+    }
     Ok(Assessment {
         seats,
         thresholds,
@@ -229,17 +250,17 @@ impl Assessment {
             .seats
             .iter()
             .map(|seat| {
+                let mut fields =
+                    json!({"evidence":{"type":"string"},"uncertainty":{"type":"string"}});
+                if matches!(seat.rating, Rating::Team { .. }) {
+                    fields["estimate"] =
+                        json!({"type":["integer","null"],"minimum":0,"maximum":10000});
+                }
+                let required = fields.as_object().unwrap().keys().collect::<Vec<_>>();
                 (
                     seat.code.clone(),
-                    json!({
-                        "type":"object","additionalProperties":false,
-                        "required":["estimate","confidence","evidence","uncertainty"],
-                        "properties":{
-                            "estimate":{"type":["integer","null"],"minimum":0,"maximum":10000},
-                            "confidence":{"type":"string","enum":["low","moderate"]},
-                            "evidence":{"type":"string"},"uncertainty":{"type":"string"}
-                        }
-                    }),
+                    json!({"type":"object","additionalProperties":false,
+                    "required":required, "properties":fields}),
                 )
             })
             .collect::<serde_json::Map<_, _>>();
@@ -247,19 +268,15 @@ impl Assessment {
             "properties":properties})
     }
 
-    fn league(&self, n: u32) -> &'static str {
-        LEAGUES[self.thresholds.partition_point(|&floor| n >= floor)]
+    fn league(&self, n: u32) -> Option<&'static str> {
+        self.thresholds
+            .map(|cuts| LEAGUES[cuts.partition_point(|&floor| n >= floor)])
     }
 
     pub fn parse(&self, response: &Value) -> Result<Value, String> {
         let mut players = Vec::new();
         for seat in &self.seats {
             let item = &response[&seat.code];
-            let requested = item["confidence"]
-                .as_str()
-                .filter(|s| matches!(*s, "low" | "moderate"))
-                .ok_or(INVALID)?;
-            let moderate = !seat.limited && requested == "moderate";
             let mut row = json!({"pid":seat.pid,"role":seat.code,
                 "evidence":bounded(&item["evidence"],850)?,"uncertainty":bounded(&item["uncertainty"],550)?});
             // These observations are attached locally, never transcribed
@@ -267,28 +284,29 @@ impl Assessment {
             if seat.execution.is_object() {
                 row["execution"] = seat.execution.clone();
             }
-            match item.get("estimate") {
-                Some(Value::Null) => (),
-                Some(number) => {
-                    let n = number.as_u64().filter(|n| *n <= 10000).ok_or(INVALID)? as u32;
-                    // A model guess cannot override sparse or idle evidence.
-                    // This is a display band, not a calibrated confidence interval.
-                    if seat.supported && n > 0 {
-                        let mid = (((n + 50) / 100) * 100).max(100);
-                        row["estimate"] = json!(mid);
-                        let radius = if moderate { 300 } else { 500 };
-                        let low = mid.saturating_sub(radius);
-                        let high = (mid + radius).min(10000);
-                        row["band"] = json!({"low":low,"high":high,"league":self.league(mid),
-                            "confidence":if moderate {"moderate"} else {"low"}});
+            let mid = match seat.rating {
+                Rating::Opening(n) => n,
+                Rating::Team { supported } => match item.get("estimate").ok_or(INVALID)? {
+                    Value::Null => None,
+                    number => {
+                        let n = number.as_u64().filter(|n| *n <= 10000).ok_or(INVALID)? as u32;
+                        (supported && n > 0).then_some((((n + 50) / 100) * 100).max(100))
                     }
-                }
-                None => return Err(INVALID.into()),
+                },
+            };
+            if let Some(mid) = mid {
+                // A fixed illustrative band, never a confidence interval. Team
+                // ratings and single openings both have limited evidence.
+                row["estimate"] = json!(mid);
+                row["band"] = json!({"low":mid.saturating_sub(500),"high":(mid+500).min(10000),
+                    "league":self.league(mid),"confidence":"low"});
             }
             players.push(row);
         }
+        let size = self.seats.len() / 2;
         Ok(
-            json!({"region":self.region,"season":SEASON,"format":format!("{0}v{0}",self.seats.len()/2),"players":players}),
+            json!({"region":self.region,"season":SEASON,"format":format!("{size}v{size}"),
+            "method":if size==1 {"mechanics-4m"} else {"team-ai"}, "players":players}),
         )
     }
 }
@@ -304,14 +322,14 @@ mod tests {
                 let thresholds = floors(region, size).unwrap();
                 let plan = Assessment {
                     seats: vec![],
-                    thresholds,
+                    thresholds: Some(thresholds),
                     region,
                 };
                 for (i, &at) in thresholds.iter().enumerate() {
-                    assert_eq!(plan.league(at - 1), LEAGUES[i]);
-                    assert_eq!(plan.league(at), LEAGUES[i + 1]);
+                    assert_eq!(plan.league(at - 1), Some(LEAGUES[i]));
+                    assert_eq!(plan.league(at), Some(LEAGUES[i + 1]));
                 }
-                assert_eq!(plan.league(9000), "master");
+                assert_eq!(plan.league(9000), Some("master"));
             }
         }
         assert_eq!(floors("EU", 1).unwrap()[4], 4400);
@@ -322,9 +340,11 @@ mod tests {
     }
 
     #[test]
-    fn a_guess_cannot_override_missing_evidence_and_confidence_is_capped() {
+    fn team_guesses_cannot_override_missing_evidence_and_confidence_is_capped() {
         let mut game = json!({
             "players":[{"pid":5,"team":1,"human":true,"race":"Terran","region":"US","apm":170},
+                {"pid":4,"team":1,"human":true,"race":"Terran","region":"US","apm":90},
+                {"pid":7,"team":0,"human":true,"race":"Protoss","region":"US","apm":100},
                 {"pid":3,"team":0,"human":true,"race":"Zerg","region":"US","apm":0}],
             "blizzard_map":true, "game_seconds":650,
             "economy":(0..=65).map(|t|json!({"pid":5,"tick":t*100,"workers":12+t,
@@ -338,14 +358,16 @@ mod tests {
         let mut input = json!({});
         let plan = collect(&game, 5, 1, 10., Some(&movement), &mut input).unwrap();
         assert_eq!(
-            input["performance"]["players"]["opponent_1"]["estimate_allowed"],
+            input["performance"]["players"]["opponent_2"]["estimate_allowed"],
             false
         );
         let row = json!({"estimate":4300,"confidence":"moderate","evidence":"Macro","uncertainty":"Short game"});
-        let value = plan.parse(&json!({"opponent_1":row,"you":row})).unwrap();
+        let mut response = json!({"opponent_1":row,"opponent_2":row,"ally_1":row,"you":row});
+        let value = plan.parse(&response).unwrap();
+        assert_eq!(value["method"], "team-ai");
         assert_eq!(
             value["players"][0]["band"],
-            json!({"low":4000,"high":4600,"league":"master","confidence":"moderate"})
+            json!({"low":3800,"high":4800,"league":"master","confidence":"low"})
         );
         assert!(value["players"][1].get("band").is_none());
         assert_eq!(
@@ -359,9 +381,13 @@ mod tests {
             input["performance"]["players"]["you"]["estimate_allowed"],
             false
         );
-        let value = sparse.parse(&json!({"opponent_1":row,"you":row})).unwrap();
+        let value = sparse.parse(&response).unwrap();
         assert!(value["players"][0].get("band").is_none());
         assert!(value["players"][0].get("estimate").is_none());
+        for bad in [json!(-1), json!(10001), json!(4750.5), json!("4000")] {
+            response["you"]["estimate"] = bad;
+            assert!(plan.parse(&response).is_err());
+        }
     }
 
     #[test]
@@ -377,6 +403,10 @@ mod tests {
         assert_eq!(data["ally_1"]["apm"], 202);
         assert_eq!(data["opponent_1"]["apm"], 101);
         assert_eq!(data["opponent_2"]["apm"], 303);
-        assert!(plan.seats.iter().all(|s| s.limited));
+        assert!(
+            plan.seats
+                .iter()
+                .all(|s| matches!(s.rating, Rating::Team { .. }))
+        );
     }
 }

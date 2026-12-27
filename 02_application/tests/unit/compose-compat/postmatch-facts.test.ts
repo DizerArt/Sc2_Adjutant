@@ -189,7 +189,7 @@ describe("portable postmatch tracker facts",()=>{
       event("SUnitTypeChangeEvent", 6, {m_unitTagIndex:3, m_unitTagRecycle:1, m_unitTypeName:"Phoenix"}),
       died(3, 8, 8), died(4, 8, 9), phoenix(3, "StargateTrain", 10, 2), died(3, 8, 11, undefined, 2),
     ], { category: () => "army" });
-    expect(result.story.tracker_revision).toBe(7);
+    expect(result.story.tracker_revision).toBe(8);
     expect(result.story.events.filter((e: any) => e.hallucination).map((e: any) => [e.kind, e.category]))
       .toEqual([["spawn", "other"], ["type", "other"], ["death", "other"]]);
     expect(result.story.movement.samples[0]).toMatchObject({tag:fullTag(3), hallucination:true});

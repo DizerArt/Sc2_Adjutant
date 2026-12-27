@@ -129,7 +129,7 @@ pub(crate) fn history(
     // A paid review belongs to the player even after its prompt is retired.
     // The UI can display the smaller v1 response alongside current reviews.
     for version in [
-        "v2.6", "v2.5", "v2.4", "v2.3", "v2.2", "v2.1", "v2.0", "v1.1", "v1.0",
+        "v3.0", "v2.6", "v2.5", "v2.4", "v2.3", "v2.2", "v2.1", "v2.0", "v1.1", "v1.0",
     ] {
         if runs.len() >= 50 {
             break;
@@ -686,8 +686,10 @@ mod tests {
             "advice":[{"at":"3:30","battle":id,"signal":"fix","play":"Lost the builder","why":"Delayed the base","tip":"Practice"}]})
     }
 
-    pub(super) const CONNECTIONS: [&str; 6] = [
+    pub(super) const CONNECTIONS: [&str; 8] = [
         "gpt-6-luna",
+        "gpt-6.3-astra",
+        "openrouter:openai/gpt-6.3-astra",
         "anthropic:claude-sonnet-5-5",
         "gemini:gemini-3.8-flash",
         "kimi:kimi-k3.1-pro",
@@ -912,6 +914,7 @@ mod tests {
             p["human"] = json!(true);
             p["apm"] = json!(135 + 18 * i);
             p["replay_mmr"] = json!(9137 - 354 * i);
+            p["opening_mechanics"] = json!({"estimate":4000 + 600*i,"spaced_commands":121});
             p["trade"] = json!({"tick":5000,"destroyed":1000 + i*200,"lost":1200-i*200});
             for n in 0..15 {
                 samples.push(json!({"pid":p["pid"],"tick":n*100,"workers":12+n,
@@ -935,10 +938,27 @@ mod tests {
         assert_eq!(metrics["you"]["peak_workers"], 26);
         assert_eq!(metrics["you"]["peak_income_mg_per_min"], 1040);
         assert_eq!(metrics["you"]["resource_trade"]["destroyed"], 1200);
-        assert_eq!(metrics["you"]["estimate_allowed"], true);
+        assert!(metrics["you"].get("estimate_allowed").is_none());
+        assert!(
+            input["performance"]
+                .get("league_floors_silver_to_master")
+                .is_none()
+        );
+        let fields = &review.request["text"]["format"]["schema"]["properties"]["player_levels"]["properties"]
+            ["you"];
+        assert_eq!(fields["properties"].as_object().unwrap().len(), 2);
+        assert!(fields["properties"].get("estimate").is_none());
         assert_eq!(metrics["opponent_1"]["workers_lost"], 1);
         let wire = review.request.to_string();
-        for secret in ["Private person", "Someone", "replay_mmr", "9137", "8783"] {
+        for secret in [
+            "Private person",
+            "Someone",
+            "replay_mmr",
+            "9137",
+            "8783",
+            "opening_mechanics",
+            "spaced_commands",
+        ] {
             assert!(!wire.contains(secret));
         }
         game["players"][0]["replay_mmr"] = json!(1714);
@@ -947,6 +967,7 @@ mod tests {
             .unwrap()
             .remove("replay_mmr");
         game["players"][1]["name"] = json!("Another player");
+        game["players"][1]["opening_mechanics"]["estimate"] = json!(1900);
         assert_eq!(
             wire,
             prepare(&game, 4, "ru", &MODELS[0])
@@ -956,28 +977,64 @@ mod tests {
         );
 
         let mut answer = reply(7);
-        let assess = |n| json!({"estimate":n,"confidence":"moderate","evidence":"Economy and trades","uncertainty":"Short window"});
-        answer["player_levels"] = json!({"you":assess(4631),"opponent_1":assess(3990)});
+        let assess = json!({"evidence":"Economy and trades","uncertainty":"Short window"});
+        answer["player_levels"] = json!({"you":assess,"opponent_1":assess});
         let response = |a: &Value| json!({"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":a.to_string()}]}]});
         let parsed = parse(&response(&answer), &review).unwrap();
+        assert_eq!(parsed["player_levels"]["method"], "mechanics-4m");
         let seats = &parsed["player_levels"]["players"];
         assert_eq!(seats[0]["pid"], 3);
         assert_eq!(seats[0]["role"], "opponent_1");
         assert_eq!(seats[0]["band"]["league"], "diamond");
         assert_eq!(seats[1]["pid"], 4);
         assert_eq!(seats[1]["role"], "you");
-        // Missing position coverage limits the displayed confidence.
+        // The score was frozen locally at request creation.
+        assert_eq!(seats[1]["estimate"], 4600);
         assert_eq!(
             seats[1]["band"],
             json!({"confidence":"low","league":"master","low":4100,"high":5100})
         );
-        for bad in [json!(-1), json!(10001), json!(4750.5), json!("4000")] {
-            answer["player_levels"]["you"]["estimate"] = bad;
-            assert!(parse(&response(&answer), &review).is_err());
+        // Even a provider ignoring the schema cannot change a duel rating.
+        answer["player_levels"]["you"]["estimate"] = json!(9000);
+        assert_eq!(parse(&response(&answer), &review).unwrap(), parsed);
+        let mut cn = game.clone();
+        for player in cn["players"].as_array_mut().unwrap() {
+            player["region"] = json!("CN");
         }
-        answer["player_levels"]["you"]["estimate"] = Value::Null;
-        let sparse = parse(&response(&answer), &review).unwrap();
-        assert!(sparse["player_levels"]["players"][1].get("band").is_none());
+        let other = prepare(&cn, 4, "ru", &MODELS[0]).unwrap();
+        let assessed = parse(&response(&answer), &other).unwrap();
+        let cn_player = &assessed["player_levels"]["players"][1];
+        assert_eq!(cn_player["estimate"], 1900);
+        assert!(cn_player["band"]["league"].is_null());
+        for id in [
+            "gpt-6.3-astra",
+            "gpt-6.2-sol",
+            "openrouter:openai/gpt-6.3-astra",
+        ] {
+            let other = prepare(&game, 4, "de", &model::find(id).unwrap()).unwrap();
+            let levels = parse(&response(&answer), &other).unwrap()["player_levels"].clone();
+            assert_eq!(levels["players"][1]["estimate"], 1900);
+        }
+        for (path, v) in [
+            ("/game_seconds", json!(239)),
+            ("/patch", json!("5.0.16")),
+            ("/players/1/opening_mechanics", Value::Null),
+            ("/players/1/opening_mechanics/estimate", json!(2450)),
+            ("/story/events/1/ready", json!(false)),
+        ] {
+            let mut short = game.clone();
+            *short.pointer_mut(path).unwrap() = v;
+            if path == "/game_seconds" {
+                // This synthetic replay runs at 10 Hz. Preserve the 3:30 fight.
+                short["elapsed_gameloops"] = json!(2390);
+            }
+            let other = prepare(&short, 4, "ru", &MODELS[0]).unwrap();
+            let sparse = parse(&response(&answer), &other).unwrap();
+            assert!(
+                sparse["player_levels"]["players"][1].get("band").is_none(),
+                "{path}"
+            );
+        }
         answer["player_levels"]
             .as_object_mut()
             .unwrap()
@@ -1232,6 +1289,19 @@ mod tests {
         assert_eq!(
             history(&store, &id, 3, "ru").unwrap()[2]["review"]["summary"],
             "Original variants"
+        );
+        assert!(
+            store
+                .save_coach_run(
+                    &id,
+                    &format!("v3.0:{id}:3:ru"),
+                    &json!({"skill":"v3.0","review":{"summary":"Original v3"}})
+                )
+                .unwrap()
+        );
+        assert_eq!(
+            history(&store, &id, 3, "ru").unwrap()[2]["review"]["summary"],
+            "Original v3"
         );
         assert!(!json!(runs).to_string().contains("Private"));
         assert!(history(&store, &id, 3, "en").unwrap().is_empty());

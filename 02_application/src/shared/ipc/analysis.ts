@@ -13,6 +13,10 @@ export type ReplayPlayer = {
   pid: number; team: number; name: string; color: string | null;
   race?: "Terran" | "Zerg" | "Protoss" | null; result?: "win" | "loss" | null;
   human?: boolean | null; apm?: number | null; replay_mmr?: number | null;
+  // Available locally even without a coach key. Excluded from model requests.
+  opening_mechanics?: {
+    estimate: number; active_windows: number; spaced_commands: number; groups: number; camera_commands: number;
+  };
   region?: "US" | "EU" | "KR" | "CN" | null;
   trade?: { tick: number; lost: number; destroyed: number };
 };
@@ -175,17 +179,18 @@ export type CoachExecution = {
 type SkillSignals = {
   execution?: CoachExecution;
   apm: number | null; race: string; peak_workers: number | null; peak_income_mg_per_min: number | null;
-  workers_killed: number; workers_lost: number; estimate_allowed: boolean; at_cap_samples: [number, number];
+  workers_killed: number; workers_lost: number; estimate_allowed?: boolean; at_cap_samples: [number, number];
   resource_trade?: { destroyed: number; lost: number; through: string };
   map_presence?: { forward_samples: number; three_plus_forward_samples: number; observed_samples: number; first_forward: string | null };
 };
 export type CoachLevels = LevelUnavailable | {
   season: number; format: string; region: string;
+  method?: "mechanics-4m" | "team-ai";
   players: {
     pid: number; role: string; evidence: string; uncertainty: string;
     execution?: CoachExecution; estimate?: number;
     band?: { low: number; high: number; confidence: "low" | "moderate";
-      league: "bronze" | "silver" | "gold" | "platinum" | "diamond" | "master" };
+      league: "bronze" | "silver" | "gold" | "platinum" | "diamond" | "master" | null };
   }[];
 };
 // Seconds are suggested targets for practice. They are never replay links.
@@ -200,7 +205,7 @@ export type CoachOptimization = {
 };
 export type CoachPreviewData = {
   performance?: LevelUnavailable | {
-    format: string; season: number; players: Record<string, SkillSignals>;
+    format: string; season?: number; players: Record<string, SkillSignals>;
     trade_windows?: { battle: number; from: string; to: string; your_loss: number; opponent_loss: number }[];
   };
   your_timing?: CoachTiming;

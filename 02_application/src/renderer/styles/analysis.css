@@ -702,15 +702,15 @@
   text-decoration: underline dotted; text-underline-offset: 3px; line-height: inherit;
 }
 .coach-panel .coach-time:is(:hover, :focus-visible) { color: #fff1ba; background: #384049; }
-.coach-preview {
+.coach-preview, .opening-mmr {
   background: #081522;
   border: 1px solid var(--edge);
   padding: 0 9px;
   border-radius: 4px;
   container: preview / inline-size;
 }
-.coach-preview summary { padding: 8px 0; cursor: pointer; color: var(--cyan); font-weight: 600; }
-.coach-preview summary:hover, .coach-preview[open] > summary { color: var(--gold); }
+:is(.coach-preview, .opening-mmr) summary { padding: 8px 0; cursor: pointer; color: var(--cyan); font-weight: 600; }
+:is(.coach-preview, .opening-mmr) summary:hover, :is(.coach-preview, .opening-mmr)[open] > summary { color: var(--gold); }
 .coach-preview-body, .match-evidence { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; }
 .coach-preview-body { padding-bottom: 10px; }
 .match-evidence table { width: 100%; border-collapse: collapse; line-height: 1.65; }

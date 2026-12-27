@@ -8,6 +8,7 @@ import { extname, isAbsolute } from "node:path";
 import bundledIcons from "../../resources/postmatch-icons/registry.json" with { type: "json" };
 import { productionCommands, reconstructProduction } from "./production.js";
 import { primaryMapHash } from "./map-assets.js";
+import { MECHANICS_EVENTS, openingMechanics } from "./opening-mechanics.js";
 
 const require = createRequire(import.meta.url);
 export const POSTMATCH_PARSER = "compose-postmatch-tracker-v8-analysis";
@@ -369,7 +370,7 @@ export function buildPostmatchFacts(input: FactsInput): Json {
       minerals: teamLoss(team, "minerals"), gas: teamLoss(team, "gas"),
     });
   }
-  return {id:input.id??createHash("sha256").update(JSON.stringify({elapsed,gameSeconds,players,story:mappedStory,events,resourceTimeline})).digest("hex"),animation:"fountain",duration,flight_seconds:flight,timeline_seconds:timeline,game_seconds:gameSeconds,elapsed_gameloops:elapsed,map:text(input.map,256),players:players.map(p => trades.has(p.pid) ? {...p, trade: trades.get(p.pid)} : p),teams:teamIds.map((_,team)=>({label:players.filter(p=>p.team===team).map(p=>p.name).join(" + ").slice(0,512)})),events,resource_timeline:resourceTimeline,economy,resource_basis:"PlayerStats Lost Army+Economy+Technology, negatives clamped per category; latest snapshot, no interpolation",excluded:deaths.length-events.length,policy:"enemy_kill_candidates_not_verified_combat_losses",map_background:{status:"unavailable",basis:"tracker_events_not_continuous_positions",reason:"Локальная карта недоступна; показана схема"},story:{schema_version:1,tracker_revision:7,deposits,events:mappedStory,bounds:Number.isFinite(minX)?{min_x:minX,max_x:maxX,min_y:minY,max_y:maxY}:null,basis:"tracker_events_not_continuous_positions",movement:{schema_version:1,status:movementError?"unavailable":"available",basis:"SUnitPositionsEvent_approximate_samples_not_continuous_paths",samples:movementError?[]:movement.map(mapped),sampled_units:sampled.size,unknown_samples:unknownSamples,game_clock_hz:22.4,max_connect_ticks:480,fresh_ticks:240,max_connect_distance:16,cargo:"not_observed_by_tracker_no_route_inference",...(movementError?{reason:movementError}:{})}}};
+  return {id:input.id??createHash("sha256").update(JSON.stringify({elapsed,gameSeconds,players,story:mappedStory,events,resourceTimeline})).digest("hex"),animation:"fountain",duration,flight_seconds:flight,timeline_seconds:timeline,game_seconds:gameSeconds,elapsed_gameloops:elapsed,map:text(input.map,256),players:players.map(p => trades.has(p.pid) ? {...p, trade: trades.get(p.pid)} : p),teams:teamIds.map((_,team)=>({label:players.filter(p=>p.team===team).map(p=>p.name).join(" + ").slice(0,512)})),events,resource_timeline:resourceTimeline,economy,resource_basis:"PlayerStats Lost Army+Economy+Technology, negatives clamped per category; latest snapshot, no interpolation",excluded:deaths.length-events.length,policy:"enemy_kill_candidates_not_verified_combat_losses",map_background:{status:"unavailable",basis:"tracker_events_not_continuous_positions",reason:"Локальная карта недоступна; показана схема"},story:{schema_version:1,tracker_revision:8,deposits,events:mappedStory,bounds:Number.isFinite(minX)?{min_x:minX,max_x:maxX,min_y:minY,max_y:maxY}:null,basis:"tracker_events_not_continuous_positions",movement:{schema_version:1,status:movementError?"unavailable":"available",basis:"SUnitPositionsEvent_approximate_samples_not_continuous_paths",samples:movementError?[]:movement.map(mapped),sampled_units:sampled.size,unknown_samples:unknownSamples,game_clock_hz:22.4,max_connect_ticks:480,fresh_ticks:240,max_connect_distance:16,cargo:"not_observed_by_tracker_no_route_inference",...(movementError?{reason:movementError}:{})}}};
 }
 
 type DecodeContext = {header:Json;details:Json;protocol:{decodeReplayInitData(bytes:unknown):Json;iterateGameEvents(bytes:unknown,options:{decode:"full";eventTypes:readonly string[]}):Iterable<TrackerEvent>;iterateTrackerEvents(bytes:unknown,options:{decode:"full";eventTypes:readonly string[]}):Iterable<TrackerEvent>};readFile(name:string):Promise<Buffer>;close():Promise<void>};
@@ -507,6 +508,22 @@ export async function readPostmatchFacts(replayPath: string, duration = 20): Pro
     try {
       const commands=await ctx.readFile("replay.game.events");
       if (commands.length<=64*1024*1024) {
+        // Keep this pass separate and bounded to 4:00. Camera and control-group
+        // payloads aren't needed by the full-length target/production decoder.
+        if (players.length === 2 && elapsed >= 5376 && result.blizzard_map && !result.unscaled &&
+            typeof result.patch === "string" && /^[345]\./.test(result.patch) && result.patch !== "5.0.16") {
+          try {
+            const start = startingRaces(opening());
+            if (start && players.every(p => p.human && p.race && start.get(p.pid) === p.race)) {
+              const estimates = openingMechanics(players, setup,
+                ctx.protocol.iterateGameEvents(commands, { decode: "full", eventTypes: MECHANICS_EVENTS }));
+              for (const player of result.players as Json[]) {
+                const metrics = estimates.get(player.pid as number);
+                if (metrics) player.opening_mechanics = metrics;
+              }
+            }
+          } catch { /* Missing opening data must not disable production or map tracking. */ }
+        }
         const samples=targetSamples(ctx.protocol.iterateGameEvents(commands,{decode:"full",eventTypes:COMMAND_TARGETS}),elapsed,players,production.collect);
         if (Buffer.byteLength(JSON.stringify(result)) + Buffer.byteLength(JSON.stringify(samples)) < 16*1024*1024 - 1024) {
           object(result.story).targets=samples;

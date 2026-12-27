@@ -7,6 +7,7 @@ import type { AnalysisBridge, Battle, CoachRun, KeyStatus } from "../../shared/i
 import type { AppLanguage } from "../../domain/entities/app-settings.js";
 import { onCacheClear } from "./cache.js";
 import { CoachComparison } from "./CoachComparison.js";
+import { OpeningMechanics } from "./CoachInsights.js";
 import { displayModel, keyFor, ModelOptions } from "./providers.js";
 import { CoachNotice } from "./CoachSettings.js";
 import { CoachPreview, arrivalSeconds, checkpointSeconds, constructionSeconds } from "./CoachPreview.js";
@@ -112,6 +113,7 @@ export function CoachPanel({ api, replay, language, playerName, active, onSettin
         </option>)}
       </select>
     </label>
+    <OpeningMechanics key={id} game={replay.data} locale={locale} />
     {keys && <>
       {keys.providers.openrouter === "saved" && keys.models.length > 35 &&
         <input type="search" className="coach-filter" autoComplete="off" disabled={busy}

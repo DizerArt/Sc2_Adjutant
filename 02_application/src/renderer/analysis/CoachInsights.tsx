@@ -3,7 +3,7 @@ import { estimateDifference } from "./coach-feedback.js";
 import type { AppLanguage } from "../../domain/entities/app-settings.js";
 import { uiText, localeIndex } from "../messages.js";
 import { Fragment, useState, type CSSProperties, type ReactNode } from "react";
-import type { CoachExecution, CoachLevels, CoachOptimization, CoachPreviewData, PracticeBuild, ReplayPlayer } from "../../shared/ipc/analysis.js";
+import type { CoachExecution, CoachLevels, CoachOptimization, CoachPreviewData, PracticeBuild, ReplayData, ReplayPlayer } from "../../shared/ipc/analysis.js";
 import { clock, shownName, teamColor } from "./replay.js";
 import "./coach-insights.css";
 
@@ -137,9 +137,66 @@ function ExecutionDetails({ data, locale, time }: Timed & { data: CoachExecution
 }
 
 export function estimateGap(recorded: number, band: {low: number; high: number}, estimate?: number) {
-  const delta = estimateDifference(recorded, band, estimate);
+  return signedGap(estimateDifference(recorded, band, estimate));
+}
+
+function signedGap(delta?: number) {
   if (delta == null) return undefined;
   return delta > 0 ? "+" + delta : delta < 0 ? "−" + Math.abs(delta) : "0";
+}
+
+// This table is available offline and deliberately independent of any selected
+// provider or paid review. Keep player order consistent with the map header.
+export function OpeningMechanics({ game, locale }: {
+  game: Pick<ReplayData, "players" | "game_seconds" | "blizzard_map" | "unscaled">;
+  locale: AppLanguage;
+}) {
+  const [reveal, setReveal] = useState(false);
+  const { players } = game;
+  if (players.length !== 2 || players[0].team === players[1].team || game.unscaled ||
+      !game.blizzard_map || players.some(p => p.human !== true)) return null;
+  const present = players.some(p => p.opening_mechanics);
+  const canCompare = players.some(p => p.opening_mechanics && p.replay_mmr != null);
+  const row = (label: string, value: (p: ReplayPlayer) => ReactNode, accent = false) =>
+    <tr className={accent ? "execution-observed" : undefined}>
+      <th scope="row">{label}</th>
+      {players.map(p => <td key={p.pid}>{value(p) ?? "—"}</td>)}
+    </tr>;
+  return <details className="opening-mmr">
+    <summary>{uiText(locale, "openingMmr")} <span>0:00–4:00</span></summary>
+    <div className="coach-preview-body">
+      {!present ? <small>{uiText(locale, game.game_seconds < 240 ? "openingMmrShort" : "openingMmrMissing")}</small> : <>
+        <div className="execution-table">
+          <table aria-label={uiText(locale, "openingMmr")}>
+            <thead><tr>
+              <th scope="col">{uiText(locale, "openingMmrMetric")}</th>
+              {players.map(p => <th key={p.pid} scope="col" title={shownName(p.name)} style={{ color: teamColor(p.team) }}>
+                {shownName(p.name)}
+              </th>)}
+            </tr></thead>
+            <tbody>
+              {row("MMR", p => p.opening_mechanics && "≈ " + p.opening_mechanics.estimate, true)}
+              {reveal && row(uiText(locale, "replayMmr"), p => p.replay_mmr)}
+              {reveal && row(uiText(locale, "estimateMinusReplay"), p => {
+                const mid = p.opening_mechanics?.estimate;
+                if (mid != null && p.replay_mmr != null) return signedGap(mid - p.replay_mmr);
+              })}
+              {row(uiText(locale, "openingMmrCommands"), p => p.opening_mechanics?.spaced_commands)}
+              {row(uiText(locale, "openingMmrGroups"), p => p.opening_mechanics?.groups)}
+              {row(uiText(locale, "openingMmrCamera"), p => p.opening_mechanics?.camera_commands)}
+              {row(uiText(locale, "openingMmrActivity"), p => p.opening_mechanics && p.opening_mechanics.active_windows + "/24")}
+            </tbody>
+          </table>
+        </div>
+        {canCompare && <button className="review-button compare-rating" type="button" aria-pressed={reveal}
+          onClick={() => setReveal(value => !value)}>
+          {uiText(locale, reveal ? "hideReplayMmr" : "compareWithReplayMmr")}
+        </button>}
+        <small>{uiText(locale, "openingMmrHint")}</small>
+        {players.some(p => !p.opening_mechanics) && <small>{uiText(locale, "openingMmrMissing")}</small>}
+      </>}
+    </div>
+  </details>;
 }
 
 export function PlayerLevels({ locale, levels, players, timings }: LevelProps) {
@@ -149,11 +206,13 @@ export function PlayerLevels({ locale, levels, players, timings }: LevelProps) {
   const compared = levels.players.map(result => ({
     ...result, player: players.find(p => p.pid === result.pid),
   })).sort((a, b) => Number(b.role === "you") - Number(a.role === "you"));
-  const canReveal = compared.some(({ player }) => player?.replay_mmr != null);
+  const local = levels.method === "mechanics-4m";
+  const canReveal = compared.some(({ player, band }) => player?.replay_mmr != null && (!local || band));
   return <>
     {title}
-    <small>{levels.region} · {levels.format} · {uiText(locale, "season")}{levels.season}</small>
-    <small>{uiText(locale, "performanceInThisMatchTheLeagueReflectsThe")}</small>
+    <small>{levels.region} · {levels.format}{levels.region !== "CN" && <> · {uiText(locale, "season")}{levels.season}</>}
+      {!levels.method && <> · {uiText(locale, "openingMmrLegacy")}</>}</small>
+    <small>{uiText(locale, local ? "openingMmrReview" : "performanceInThisMatchTheLeagueReflectsThe")}</small>
     {compared.map(({ role, player, band, evidence, uncertainty, execution, estimate }) => {
       const label = roleLabel(role, levels.format === "1v1", locale);
       const recorded = player?.replay_mmr;
@@ -165,10 +224,11 @@ export function PlayerLevels({ locale, levels, players, timings }: LevelProps) {
         {player && <small>{label}{player.race && " · " + raceLabel(player.race, locale)}</small>}
         {band ? <>
           <div className="level-band">
-            <b>{band.low}–{band.high} MMR</b>
-            <strong>{leagues[band.league][localeIndex(locale)]}</strong>
+            <b>{local ? "≈ " + estimate : band.low + "–" + band.high} MMR</b>
+            {band.league && <strong>{leagues[band.league][localeIndex(locale)]}</strong>}
           </div>
-          <small>{band.confidence === "moderate"
+          {local && !band.league && <small>{uiText(locale, "noReliableLeagueThresholdsForThisRegion")}</small>}
+          <small>{local && <>{band.low}–{band.high} · </>}{band.confidence === "moderate"
             ? (uiText(locale, "moderateConfidence"))
             : (uiText(locale, "lowConfidence"))}</small>
         </> : <strong>{uiText(locale, "insufficientEvidenceForMmr")}</strong>}
@@ -226,7 +286,7 @@ export function SkillEvidence({ data, locale, time }: Timed & { data: CoachPrevi
           </>}
         </dl>
         {p.execution && <ExecutionDetails data={p.execution} locale={locale} time={time} />}
-        {!p.estimate_allowed && <small>{uiText(locale, "insufficientEvidenceForMmr")}</small>}
+        {p.estimate_allowed === false && <small>{uiText(locale, "insufficientEvidenceForMmr")}</small>}
       </div>;
     })}
     {!!form.trade_windows?.length && <div className="level-trades">

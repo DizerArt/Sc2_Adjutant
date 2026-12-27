@@ -1,5 +1,5 @@
 //! Model IDs are stable local identities. Keep legacy OpenAI IDs for stored reviews.
-//! Standard text prices in USD / 1M tokens, 2026-12-21. Sources and tariff
+//! Standard text prices in USD / 1M tokens. Sources and tariff
 //! assumptions are listed in docs/compose/ANALYSIS.md. Past costs are never repriced.
 use serde_json::{Value, json};
 
@@ -66,6 +66,7 @@ pub(super) const MODELS: &[Model<'static>] = &[
     direct(OpenAi, "gpt-6-luna", "GPT-6 Luna", 0.10, 0.01, 0.50),
     direct(OpenAi, "gpt-6.1-terra", "GPT-6.1 Terra", 1.00, 0.05, 5.00),
     direct(OpenAi, "gpt-6.2-sol", "GPT-6.2 Sol", 2.00, 0.10, 10.00),
+    direct(OpenAi, "gpt-6.3-astra", "GPT-6.3 Astra", 8.00, 0.40, 40.00),
     direct(
         Anthropic,
         "anthropic:claude-haiku-5-5",
@@ -141,6 +142,7 @@ pub(super) const ROUTER_STARTERS: &[&str] = &[
     "openrouter:qwen/qwen3.8-flash",
     "openrouter:openai/gpt-6-luna",
     "openrouter:openai/gpt-6.1-terra",
+    "openrouter:openai/gpt-6.3-astra",
 ];
 
 pub(super) fn router_slug(id: &str) -> bool {
@@ -356,12 +358,20 @@ mod tests {
             "output_tokens_details":{"reasoning_tokens":135}
         }});
         let terra = find("gpt-6.1-terra").unwrap();
+        let astra = find("gpt-6.3-astra").unwrap();
+        let cost = astra.usage(&response).unwrap()["estimatedUsd"]
+            .as_f64()
+            .unwrap();
+        assert!((cost - 0.1396).abs() < 1e-10);
         let usage = terra.usage(&response).unwrap();
         assert_eq!(usage["total"], 12500);
         assert_eq!(usage["reasoning"], 135);
         assert!((usage["estimatedUsd"].as_f64().unwrap() - 0.01745).abs() < 1e-10);
         response["usage"]["input_tokens_details"] = json!({"cached_tokens":4000});
-        for (model, expected) in MODELS.iter().zip([0.00855, 0.00109, 0.0107, 0.0214]) {
+        for (model, expected) in MODELS
+            .iter()
+            .zip([0.00855, 0.00109, 0.0107, 0.0214, 0.0856])
+        {
             let cost = model.usage(&response).unwrap()["estimatedUsd"]
                 .as_f64()
                 .unwrap();
@@ -371,6 +381,9 @@ mod tests {
 
     #[test]
     fn gpt_six_long_context_tier_includes_cached_input() {
+        let astra = find("gpt-6.3-astra").unwrap();
+        assert_eq!(astra.rates(272_000), Some((8., 0.4, 40.)));
+        assert_eq!(astra.rates(272_001), Some((16., 0.8, 60.)));
         let model = find("gpt-6.1-terra").unwrap();
         assert_eq!(model.rates(272_000), Some((1., 0.05, 5.)));
         assert_eq!(model.rates(272_001), Some((2., 0.1, 7.5)));

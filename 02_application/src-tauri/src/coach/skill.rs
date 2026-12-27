@@ -6,7 +6,7 @@ mod comparison;
 mod plan;
 mod tournament;
 
-pub(super) const VERSION: &str = "v3.0";
+pub(super) const VERSION: &str = "v3.1";
 pub(super) const LEVELS: &str = include_str!("../../skills/sc2-replay-coach/levels.md");
 const RULES: &str = include_str!("../../skills/sc2-replay-coach/SKILL.md");
 const MATCHUPS: &str = include_str!("../../skills/sc2-replay-coach/matchups.md");

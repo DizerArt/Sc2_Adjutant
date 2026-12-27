@@ -310,7 +310,7 @@ fn array(value: &Value, max: usize) -> Result<&Vec<Value>, String> {
 
 /// Keep the replay fingerprint stable for position files and paid reviews.
 /// Only the decoded facts need refreshing when the tracker adds new fields.
-pub(crate) const TRACKER_REVISION: i64 = 7;
+pub(crate) const TRACKER_REVISION: i64 = 8;
 
 pub(crate) fn tracker_revision(value: &Value) -> i64 {
     value["story"]["tracker_revision"]
@@ -319,11 +319,57 @@ pub(crate) fn tracker_revision(value: &Value) -> i64 {
         .unwrap_or(1)
 }
 
-/// Old solo teams already have individual loss totals in resource_timeline.
-/// Refresh older team games and ambiguous 5.0.16 builds when opened.
+// The v8 tracker verifies the actual starting workers and the command user
+// mapping. Older caches only know if the match might qualify for that check.
+fn mechanics_candidate(value: &Value) -> bool {
+    let Some(players) = value["players"].as_array() else {
+        return false;
+    };
+    players.len() == 2
+        && players[0]["team"] != players[1]["team"]
+        && players
+            .iter()
+            .all(|p| p["human"] == true && p["race"].is_string())
+        && value["blizzard_map"] == true
+        && value["unscaled"] != true
+        && value["elapsed_gameloops"]
+            .as_u64()
+            .is_some_and(|n| n >= 5376)
+        && value["patch"]
+            .as_str()
+            .is_some_and(|v| v != "5.0.16" && matches!(v.split('.').next(), Some("3" | "4" | "5")))
+}
+
+// Keep only the coarse local prediction and four bounded display metrics.
+// An invalid optional result must never make the source replay unreadable.
+fn opening_mechanics(raw: &Value) -> Option<Value> {
+    let estimate = raw["estimate"]
+        .as_u64()
+        .filter(|v| (100..=10000).contains(v) && v % 100 == 0)?;
+    let windows = raw["active_windows"]
+        .as_u64()
+        .filter(|v| (12..=24).contains(v))?;
+    let commands = raw["spaced_commands"]
+        .as_u64()
+        .filter(|v| (8..=100_000).contains(v))?;
+    let groups = raw["groups"].as_u64().filter(|v| *v <= 16)?;
+    let camera = raw["camera_commands"].as_u64().filter(|v| *v <= 100_000)?;
+    Some(
+        json!({"estimate":estimate,"active_windows":windows,"spaced_commands":commands,
+        "groups":groups,"camera_commands":camera}),
+    )
+}
+
+/// Refresh eligible duels on demand without changing the replay fingerprint.
 pub(crate) fn tracker_current(value: &Value) -> bool {
     let revision = tracker_revision(value);
     if revision == TRACKER_REVISION {
+        return true;
+    }
+    if mechanics_candidate(value) {
+        return false;
+    }
+    if revision == 7 {
         return true;
     }
     let solo_teams =
@@ -361,6 +407,7 @@ pub fn sanitize(value: &Value, id: &str) -> Result<Value, String> {
         return Err("Post-match requires team labels".into());
     }
     let team_max = (team_labels.len() - 1) as f64;
+    let allow_opening = tracker_revision(value) >= 8 && mechanics_candidate(value);
     let mut players = Vec::new();
     for player in array(&value["players"], 32)? {
         number(&player["pid"], 1.0, 32.0, true)?;
@@ -377,6 +424,9 @@ pub fn sanitize(value: &Value, id: &str) -> Result<Value, String> {
             .filter(|v| matches!(*v, "US" | "EU" | "KR" | "CN"));
         let mut item = json!({"pid":player["pid"],"team":player["team"],"name":text(&player["name"],160)?,
             "color":color(&player["color"]),"result":result,"race":race,"human":human,"region":region});
+        if allow_opening && let Some(local) = opening_mechanics(&player["opening_mechanics"]) {
+            item["opening_mechanics"] = local;
+        }
         if human != Some(false) {
             item["apm"] = json!(player["apm"].as_u64().filter(|v| *v <= 10_000));
             // Local comparison only. The coach builds an independent allowlist.
@@ -792,6 +842,46 @@ mod tests {
         input["players"].as_array_mut().unwrap().pop();
         assert!(sanitize(&input, &"d".repeat(64)).is_err());
     }
+    #[test]
+    fn only_long_duels_refresh_for_local_mechanics_and_never_export_raw_commands() {
+        let id = "8".repeat(64);
+        let mut raw = fixture();
+        raw["patch"] = json!("5.0.17");
+        raw["blizzard_map"] = json!(true);
+        for player in raw["players"].as_array_mut().unwrap() {
+            player["human"] = json!(true);
+            player["race"] = json!("Zerg");
+        }
+        raw["story"]["tracker_revision"] = json!(7);
+        raw["players"][0]["opening_mechanics"] = json!({"estimate":4200,"groups":4,
+            "active_windows":24,"spaced_commands":140,"camera_commands":22,"raw":"private"});
+        let old = sanitize(&raw, &id).unwrap();
+        assert!(!tracker_current(&old));
+        assert!(old["players"][0].get("opening_mechanics").is_none());
+        raw["patch"] = json!("5.0.16");
+        assert!(tracker_current(&raw));
+        raw["patch"] = json!("5.0.17");
+        raw["elapsed_gameloops"] = json!(5375);
+        assert!(tracker_current(&raw));
+        raw["elapsed_gameloops"] = json!(5376);
+        assert!(!tracker_current(&raw));
+        // Restore the original duration before checking the whole event timeline.
+        raw["elapsed_gameloops"] = fixture()["elapsed_gameloops"].clone();
+        raw["story"]["tracker_revision"] = json!(8);
+        let fresh = sanitize(&raw, &id).unwrap();
+        assert!(tracker_current(&fresh));
+        let data = crate::analysis::project(sanitize(&fresh, &id).unwrap());
+        let result = &data["players"][0]["opening_mechanics"];
+        assert_eq!(result["estimate"], 4200);
+        assert!(result.get("raw").is_none());
+        raw["players"][0]["opening_mechanics"]["estimate"] = json!(20000);
+        assert!(
+            sanitize(&raw, &id).unwrap()["players"][0]
+                .get("opening_mechanics")
+                .is_none()
+        );
+    }
+
     #[test]
     fn only_ambiguous_v4_replays_need_the_new_build_field() {
         let id = "3".repeat(64);

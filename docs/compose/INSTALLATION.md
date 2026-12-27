@@ -1,6 +1,6 @@
 # Установка Compose на Windows
 
-[Скачать SC2 Adjutant 2.0.2 для Windows x64](https://github.com/DizerArt/Sc2_Adjutant/releases/download/sc2adjutant-v2.0.2/SC2-Adjutant-Compose-2.0.2-x64-setup.exe)
+[Скачать SC2 Adjutant 2.0.3 для Windows x64](https://github.com/DizerArt/Sc2_Adjutant/releases/download/sc2adjutant-v2.0.3/SC2-Adjutant-Compose-2.0.3-x64-setup.exe)
 
 Для разработки в ветке `compose` запускайте `Start-Compose.cmd` из корня проекта.
 Для проверки на синтетических данных используйте `.\Start-Compose.cmd test`.
@@ -26,18 +26,18 @@
 
 ## Установка готового выпуска
 
-В Compose 2.0.0 или 2.0.1 сохраните правки и нажмите **Обновить**. В узком окне
+В Compose 2.0.0–2.0.2 сохраните правки и нажмите **Обновить**. В узком окне
 кнопка доступна в разделе **Инфо**. Настройки, заметки и история хранятся в вашем профиле.
 
 Для первой установки или перехода с Electron либо ранней сборки без кнопки обновления
-скачайте `SC2-Adjutant-Compose-2.0.2-x64-setup.exe` со
-[страницы выпуска](https://github.com/DizerArt/Sc2_Adjutant/releases/tag/sc2adjutant-v2.0.2)
+скачайте `SC2-Adjutant-Compose-2.0.3-x64-setup.exe` со
+[страницы выпуска](https://github.com/DizerArt/Sc2_Adjutant/releases/tag/sc2adjutant-v2.0.3)
 и запустите его. Отдельно устанавливать Node.js не нужно.
 Подпись `.sig` проверяет встроенная система обновлений. Для ручной сверки
 с файлом `SHA256SUMS.txt` выполните в папке загрузки команду PowerShell.
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath .\SC2-Adjutant-Compose-2.0.2-x64-setup.exe
+Get-FileHash -Algorithm SHA256 -LiteralPath .\SC2-Adjutant-Compose-2.0.3-x64-setup.exe
 ```
 
 Windows x64, установка для текущего пользователя, без обязательного повышения прав.
